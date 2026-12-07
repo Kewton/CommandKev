@@ -2,7 +2,7 @@
 
 **Trainable, Local-First & Stateful System-1 Signal Engine** for autonomous coding agents (`CommandAgent`, `CommandInfer`).
 
-CommandKev does not decode a single text token. Using a bottom-up **PHOTON Hierarchical Adapter** (`token -> mid -> top`) over a frozen backbone, it maintains long-horizon session context (Coarse State) in memory and returns calibrated probability/score arrays in a single forward pass:
+CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspired Hierarchical Adapter** (see [Background & Lineage](#background--lineage)) (`token -> mid -> top`) over a frozen backbone, it maintains long-horizon session context (Coarse State) in memory and returns calibrated probability/score arrays in a single forward pass:
 
 - **Span Scoring (`SpanScorerHead`)**: Ranks test-log / grep spans under a strict token budget while unconditionally protecting `Traceback` / `FAILED` / pytest assertion spans.
 - **Action Guard (`GuardHead`)**: Estimates calibrated `repeat_failure` and `scope_drift` probabilities before an agent loops or edits outside its target scope.
@@ -18,7 +18,7 @@ CommandKev does not decode a single text token. Using a bottom-up **PHOTON Hiera
    - `HuggingFaceBackbone` (NVIDIA CUDA / Linux / CPU PyTorch Transformers) and `DummyBackbone` (deterministic hash-projection for CI/tests).
    - One-line switchable presets: `configs/preset_qwen3_0.6b.yaml`, `configs/preset_qwen3.5_0.8b.yaml`, `configs/preset_qwen3.5_4b.yaml`.
    - Backbone weights are never serialized into head artifacts.
-2. **Trainable PHOTON Low-Rank Bottleneck Adapter** (`adapter.*`): `RMSNorm(D_in)` (optional L2 norm) → training-only `FeatureDropout` → Low-Rank `input_proj` (`D_in -> 64`) → `input_norm` → multi-level `ConcatChunker`/`LinearChunker` + LLaMA-style `TransformerBlock` (real `cos`/`sin` RoPE with optional NTK scaling, GQA, SwiGLU, RMSNorm) → per-level masked mean pooling → learnable level fusion → `output_norm`.
+2. **Trainable PHOTON-inspired Low-Rank Bottleneck Adapter** (`adapter.*`): `RMSNorm(D_in)` (optional L2 norm) → training-only `FeatureDropout` → Low-Rank `input_proj` (`D_in -> 64`) → `input_norm` → multi-level `ConcatChunker`/`LinearChunker` + LLaMA-style `TransformerBlock` (real `cos`/`sin` RoPE with optional NTK scaling, GQA, SwiGLU, RMSNorm) → per-level masked mean pooling → learnable level fusion → `output_norm`.
 3. **Dynamically Mountable Multi-Heads + Regularized Calibration** (`heads.<name>.*`): Attach/detach `SpanScorerHead` and `GuardHead` independently with learnable cosine-similarity Residual Prior (`residual_alpha`), L2-regularized Temperature Scaling ($T \in [0.5, 3.0]$), and joint-FPR-bounded `recommended_threshold` saved in `<stem>.head_meta.json`.
 
 ---
@@ -48,7 +48,7 @@ uv sync --extra torch --extra train
 #     omit --traces to generate deterministic synthetic traces)
 uv run kev extract --synthetic 24 --out-dir /tmp/kev_data --val-ratio 0.25 --group-key task_id
 
-# 2. Train PHOTON Adapter + SpanScorerHead + GuardHead (with Backbone Feature Cache)
+# 2. Train PHOTON-inspired Adapter + SpanScorerHead + GuardHead (with Backbone Feature Cache)
 #    (use configs/preset_qwen3_0.6b.yaml, preset_qwen3.5_0.8b.yaml, or preset_qwen3.5_4b.yaml for real models)
 uv run kev train --config configs/train_default.yaml --data-dir /tmp/kev_data --out-dir /tmp/kev_ckpt --backend auto
 
@@ -105,6 +105,25 @@ uv run pytest -v
 
 ---
 
+## Background & Lineage
+
+CommandKev applies the **bottom-up hierarchical encoder** idea from the PHOTON paper to *discriminative* signals (span ranking and action guarding) rather than token generation:
+
+> Yuma Ichikawa, Naoya Takagi, Takumi Nakagawa, Yuzi Kanazawa, Akira Sakai, et al. *PHOTON: Hierarchical Autoregressive Modeling for Lightspeed and Memory-Efficient Language Generation.* ACL 2026. [arXiv:2512.20687](https://arxiv.org/abs/2512.20687)
+
+| PHOTON (paper) | CommandKev |
+| :--- | :--- |
+| Bottom-up chunked hierarchical encoder | PHOTON-inspired Adapter (`token -> mid -> top`) |
+| Persistent coarse stream (no bottom-up re-encoding) | Per-session Coarse State kept in memory |
+| Level-wise reconstruction loss | `recursive_consistency_loss` |
+| Top-down decoder / token generation | **Not implemented** — replaced by `SpanScorerHead` / `GuardHead` |
+
+CommandKev does **not** implement PHOTON's top-down decoder and does not reproduce the paper's generation throughput or memory-efficiency results.
+
+The MLX blocks, trainer, and session aggregation are ported from the author's own earlier open-source project [**photon-mlx**](https://github.com/Kewton/photon-mlx) (PHOTON-RepoRAG, MIT License), which used the same hierarchical working memory as a judgment layer for multi-turn RAG evidence selection. Source comments referencing `photon_mlx` point to that project.
+
+---
+
 ## Independent Clean-Room Implementation Disclaimer
 
-CommandKev is an independent, clean-room open-source implementation licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). It is not affiliated with, endorsed by, or derived from proprietary codebases or third-party model providers. Any pretrained backbone weights referenced in configuration examples (e.g., Qwen models) are downloaded directly by the user from their respective upstream sources under their own licenses and are not redistributed with this repository.
+CommandKev is an independent open-source implementation licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). It was written from the publicly available PHOTON paper and the author's own [photon-mlx](https://github.com/Kewton/photon-mlx) project. It is not affiliated with, endorsed by, or derived from the official PHOTON / Fujitsu Kozuchi PHOTON implementation, any other proprietary codebase, or any third-party model provider. "PHOTON" refers to the architecture described in the cited paper; references to it in this repository describe conceptual inspiration only. Any pretrained backbone weights referenced in configuration examples (e.g., Qwen models) are downloaded directly by the user from their respective upstream sources under their own licenses and are not redistributed with this repository.
