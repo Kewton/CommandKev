@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "commandkev"
+version = "0.1.0"
+description = "Trainable, local-first & stateful System-1 signal engine for autonomous coding agents."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "numpy>=1.26",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "safetensors>=0.4.3",
+]
+
+[project.optional-dependencies]
+mlx = [
+    "mlx>=0.20",
+]
+torch = [
+    "torch>=2.3",
+]
+server = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+]
+train = [
+    "transformers>=4.44",
+]
+dev = [
+    "httpx>=0.27",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+kev = "commandkev.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "parity: cross-backend MLX <-> PyTorch numerical parity tests",
+    "training: end-to-end training convergence tests",
+    "integration: FastAPI and CLI integration tests",
+]

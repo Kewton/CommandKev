@@ -1,0 +1,351 @@
+"""CommandKev CLI (`kev extract`, `train`, `calibrate`, `eval`, `serve`, `bench`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .backends.backbone import build_backbone
+from .backends.heuristic import HeuristicBackend
+from .config import ServeConfig, TrainConfig, load_serve_config, load_train_config
+from .core.engine import CommandKevEngine
+from .data import (
+    extract_from_traces,
+    generate_synthetic_traces,
+    load_guard_examples_jsonl,
+    load_span_examples_jsonl,
+    load_traces_jsonl,
+    save_guard_examples_jsonl,
+    save_span_examples_jsonl,
+    save_traces_jsonl,
+    split_by_group,
+)
+from .schemas import SpanItem
+from .train import calibrate_weights, evaluate_weights, select_backend_name, train_model
+
+
+def _load_train_cfg(path: str | None) -> TrainConfig:
+    return load_train_config(path) if path else TrainConfig()
+
+
+def _load_serve_cfg(path: str | None) -> ServeConfig:
+    return load_serve_config(path) if path else ServeConfig()
+
+
+def _build_serving_backend(cfg: ServeConfig) -> Any:
+    if cfg.backend == "heuristic" and not cfg.weights_path:
+        return HeuristicBackend(hidden_size=cfg.adapter.hidden_size)
+
+    resolved = select_backend_name("auto" if cfg.backend == "heuristic" else cfg.backend)
+    backbone = build_backbone(cfg.backbone)
+    if resolved == "mlx":
+        from .backends.mlx_backend import MlxSignalBackend
+
+        backend: Any = MlxSignalBackend(cfg.adapter, backbone=backbone, head_specs={})
+    else:
+        from .backends.torch_backend import TorchSignalBackend
+
+        backend = TorchSignalBackend(cfg.adapter, backbone=backbone, head_specs={})
+
+    if cfg.weights_path:
+        backend.load_weights(cfg.weights_path)
+    for alias, head_path in cfg.extra_head_paths.items():
+        backend.load_weights(head_path, mount_head_name=alias)
+    return backend
+
+
+def _cmd_extract(args: argparse.Namespace) -> dict[str, Any]:
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.traces:
+        traces = load_traces_jsonl(args.traces)
+    else:
+        traces = generate_synthetic_traces(num_tasks=args.synthetic, seed=args.seed)
+        save_traces_jsonl(traces, out_dir / "synthetic_traces.jsonl")
+
+    span_all, guard_all = extract_from_traces(traces)
+    span_train, span_val = split_by_group(
+        span_all, group_key=args.group_key, val_ratio=args.val_ratio, seed=args.seed
+    )
+    guard_train, guard_val = split_by_group(
+        guard_all, group_key=args.group_key, val_ratio=args.val_ratio, seed=args.seed
+    )
+
+    save_span_examples_jsonl(span_train, out_dir / "span_train.jsonl")
+    save_span_examples_jsonl(span_val, out_dir / "span_val.jsonl")
+    save_guard_examples_jsonl(guard_train, out_dir / "guard_train.jsonl")
+    save_guard_examples_jsonl(guard_val, out_dir / "guard_val.jsonl")
+
+    return {
+        "command": "extract",
+        "traces": len(traces),
+        "group_key": args.group_key,
+        "span_train": len(span_train),
+        "span_val": len(span_val),
+        "guard_train": len(guard_train),
+        "guard_val": len(guard_val),
+        "out_dir": str(out_dir),
+    }
+
+
+def _cmd_train(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = _load_train_cfg(args.config)
+    if args.epochs is not None:
+        cfg = cfg.model_copy(
+            update={"training": cfg.training.model_copy(update={"epochs": args.epochs})}
+        )
+    if args.backend is not None:
+        cfg = cfg.model_copy(
+            update={"training": cfg.training.model_copy(update={"backend": args.backend})}
+        )
+
+    data_dir = Path(args.data_dir)
+    span_train = (
+        load_span_examples_jsonl(data_dir / "span_train.jsonl")
+        if (data_dir / "span_train.jsonl").is_file()
+        else []
+    )
+    span_val = (
+        load_span_examples_jsonl(data_dir / "span_val.jsonl")
+        if (data_dir / "span_val.jsonl").is_file()
+        else []
+    )
+    guard_train = (
+        load_guard_examples_jsonl(data_dir / "guard_train.jsonl")
+        if (data_dir / "guard_train.jsonl").is_file()
+        else []
+    )
+    guard_val = (
+        load_guard_examples_jsonl(data_dir / "guard_val.jsonl")
+        if (data_dir / "guard_val.jsonl").is_file()
+        else []
+    )
+
+    res = train_model(
+        cfg,
+        span_train=span_train,
+        span_val=span_val,
+        guard_train=guard_train,
+        guard_val=guard_val,
+        output_dir=args.out_dir,
+    )
+    summary = res.as_dict()
+    summary["command"] = "train"
+    return summary
+
+
+def _cmd_calibrate(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = _load_train_cfg(args.config)
+    data_dir = Path(args.data_dir)
+    span_val = (
+        load_span_examples_jsonl(data_dir / "span_val.jsonl")
+        if (data_dir / "span_val.jsonl").is_file()
+        else []
+    )
+    guard_val = (
+        load_guard_examples_jsonl(data_dir / "guard_val.jsonl")
+        if (data_dir / "guard_val.jsonl").is_file()
+        else []
+    )
+    report = calibrate_weights(
+        args.weights,
+        cfg,
+        span_val=span_val,
+        guard_val=guard_val,
+        backend_name=args.backend,
+        per_class_guard=not args.scalar_guard,
+    )
+    summary = report.as_dict()
+    summary["command"] = "calibrate"
+    return summary
+
+
+def _cmd_eval(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = _load_train_cfg(args.config)
+    data_dir = Path(args.data_dir)
+    span_val = (
+        load_span_examples_jsonl(data_dir / "span_val.jsonl")
+        if (data_dir / "span_val.jsonl").is_file()
+        else []
+    )
+    guard_val = (
+        load_guard_examples_jsonl(data_dir / "guard_val.jsonl")
+        if (data_dir / "guard_val.jsonl").is_file()
+        else []
+    )
+    report = evaluate_weights(
+        args.weights,
+        cfg,
+        span_val=span_val,
+        guard_val=guard_val,
+        token_budget=args.budget,
+        backend_name=args.backend,
+    )
+    summary = report.as_dict()
+    summary["command"] = "eval"
+    return summary
+
+
+def _cmd_serve(args: argparse.Namespace) -> dict[str, Any]:
+    import uvicorn
+
+    from .server import create_app
+
+    cfg = _load_serve_cfg(args.config)
+    updates: dict[str, Any] = {}
+    if args.weights:
+        updates["weights_path"] = args.weights
+    if args.mode:
+        updates["mode"] = args.mode
+    if args.backend:
+        updates["backend"] = args.backend
+    if updates:
+        cfg = cfg.model_copy(update=updates)
+
+    backend = _build_serving_backend(cfg)
+    engine = CommandKevEngine(cfg, backend=backend)
+    app = create_app(cfg, engine=engine)
+    uvicorn.run(app, host=args.host, port=args.port)
+    return {"command": "serve", "host": args.host, "port": args.port}
+
+
+def _cmd_bench(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = _load_train_cfg(args.config)
+    if args.backend == "heuristic":
+        backend: Any = HeuristicBackend(hidden_size=cfg.adapter.hidden_size)
+    else:
+        from .train.trainer import build_trainable_backend
+
+        backend = build_trainable_backend(cfg, backend_name=args.backend)
+        if args.weights:
+            backend.load_weights(args.weights)
+
+    spans = [
+        SpanItem(
+            span_id=f"s-{i:03d}",
+            text=(
+                f"Traceback File src/calc.py line {i} ZeroDivisionError"
+                if i == 0
+                else f"tests/test_mod_{i}.py::test_ok PASSED in 0.01s"
+            ),
+            protected=(i == 0),
+        )
+        for i in range(args.num_spans)
+    ]
+    intent = "Fix ZeroDivisionError in src/calc.py divide_values"
+
+    # Warmup
+    for _ in range(3):
+        backend.score_spans(intent=intent, spans=spans)
+
+    span_latencies: list[float] = []
+    for _ in range(args.num_runs):
+        t0 = time.perf_counter()
+        backend.score_spans(intent=intent, spans=spans)
+        span_latencies.append((time.perf_counter() - t0) * 1000.0)
+
+    guard_latencies: list[float] = []
+    for _ in range(args.num_runs):
+        t0 = time.perf_counter()
+        backend.score_guard(
+            proposed_action="pytest tests/test_calc.py",
+            failed_history="action=pytest tests/test_calc.py | error_type=ZeroDivisionError",
+            target_files=["src/calc.py"],
+            allowed_scope=["src/calc.py", "tests/test_calc.py"],
+        )
+        guard_latencies.append((time.perf_counter() - t0) * 1000.0)
+
+    return {
+        "command": "bench",
+        "backend": backend.backend_name,
+        "num_runs": args.num_runs,
+        "num_spans": args.num_spans,
+        "score_spans_p50_ms": round(float(np.percentile(span_latencies, 50)), 3),
+        "score_spans_p95_ms": round(float(np.percentile(span_latencies, 95)), 3),
+        "guard_p50_ms": round(float(np.percentile(guard_latencies, 50)), 3),
+        "guard_p95_ms": round(float(np.percentile(guard_latencies, 95)), 3),
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the `kev` CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="kev",
+        description="CommandKev System-1 signal engine CLI",
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    p_ext = sub.add_parser("extract", help="Extract supervised examples from agent traces + diff")
+    p_ext.add_argument("--traces", default=None, help="Input AgentTraceRecord JSONL path")
+    p_ext.add_argument(
+        "--synthetic", type=int, default=24, help="Synthetic task count when --traces is omitted"
+    )
+    p_ext.add_argument("--out-dir", required=True, help="Output directory for train/val JSONL")
+    p_ext.add_argument("--val-ratio", type=float, default=0.25)
+    p_ext.add_argument("--group-key", choices=["task_id", "repo"], default="task_id")
+    p_ext.add_argument("--seed", type=int, default=42)
+
+    p_tr = sub.add_parser("train", help="Train PHOTON adapter + signal heads")
+    p_tr.add_argument("--config", default=None, help="YAML TrainConfig path")
+    p_tr.add_argument("--data-dir", required=True, help="Directory with extracted train/val JSONL")
+    p_tr.add_argument("--out-dir", required=True, help="Output directory for weights & logs")
+    p_tr.add_argument("--backend", choices=["auto", "mlx", "torch"], default=None)
+    p_tr.add_argument("--epochs", type=int, default=None)
+
+    p_cal = sub.add_parser("calibrate", help="Optimize Temperature Scaling on validation set")
+    p_cal.add_argument("--weights", required=True, help="Path to model.safetensors")
+    p_cal.add_argument("--config", default=None, help="YAML TrainConfig path")
+    p_cal.add_argument("--data-dir", required=True, help="Directory with val JSONL")
+    p_cal.add_argument("--backend", choices=["auto", "mlx", "torch"], default="auto")
+    p_cal.add_argument("--scalar-guard", action="store_true")
+
+    p_ev = sub.add_parser("eval", help="Evaluate Recall@Budget, Guard FPR, ECE, and latency")
+    p_ev.add_argument("--weights", required=True, help="Path to model.safetensors")
+    p_ev.add_argument("--config", default=None, help="YAML TrainConfig path")
+    p_ev.add_argument("--data-dir", required=True, help="Directory with val JSONL")
+    p_ev.add_argument("--budget", type=int, default=500)
+    p_ev.add_argument("--backend", choices=["auto", "mlx", "torch"], default="auto")
+
+    p_srv = sub.add_parser("serve", help="Run standalone FastAPI server exposing /v1/kev/*")
+    p_srv.add_argument("--config", default=None, help="YAML ServeConfig path")
+    p_srv.add_argument("--weights", default=None, help="Optional model.safetensors path")
+    p_srv.add_argument("--backend", choices=["heuristic", "mlx", "torch", "auto"], default=None)
+    p_srv.add_argument("--mode", choices=["active", "shadow"], default=None)
+    p_srv.add_argument("--host", default="127.0.0.1")
+    p_srv.add_argument("--port", type=int, default=8081)
+
+    p_bn = sub.add_parser("bench", help="Benchmark p50/p95 inference latency")
+    p_bn.add_argument("--config", default=None, help="YAML TrainConfig path")
+    p_bn.add_argument("--weights", default=None, help="Optional model.safetensors path")
+    p_bn.add_argument("--backend", choices=["auto", "mlx", "torch", "heuristic"], default="auto")
+    p_bn.add_argument("--num-runs", type=int, default=20)
+    p_bn.add_argument("--num-spans", type=int, default=16)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    handlers = {
+        "extract": _cmd_extract,
+        "train": _cmd_train,
+        "calibrate": _cmd_calibrate,
+        "eval": _cmd_eval,
+        "serve": _cmd_serve,
+        "bench": _cmd_bench,
+    }
+    summary = handlers[args.subcommand](args)
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

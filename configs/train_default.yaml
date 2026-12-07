@@ -1,0 +1,57 @@
+backbone:
+  kind: "dummy"
+  backbone_id: "dummy-hash-64"
+  hidden_size: 64
+  max_tokens: 256
+
+adapter:
+  hidden_size: 64
+  intermediate_size: 128
+  num_attention_heads: 4
+  num_key_value_heads: 4
+  head_dim: 16
+  chunk_sizes: [4, 4]
+  encoder_layers_per_level: [1, 1]
+  max_position_embeddings: 256
+  rope_theta: 1000000.0
+  rope_scaling: "none"
+  rope_scale_factor: 1.0
+  norm_eps: 1.0e-5
+
+heads:
+  span_scorer:
+    head_type: "span_scorer"
+    head_hidden_dim: 64
+    out_dim: 1
+    temperature: 1.0
+  guard:
+    head_type: "guard"
+    head_hidden_dim: 64
+    out_dim: 2
+    temperature: [1.0, 1.0]
+
+training:
+  backend: "auto"
+  seed: 42
+  learning_rate: 3.0e-3
+  min_learning_rate: 1.0e-4
+  warmup_ratio: 0.1
+  weight_decay: 1.0e-2
+  max_grad_norm: 1.0
+  epochs: 15
+  micro_batch_size: 4
+  gradient_accumulation_steps: 1
+  ranking_margin: 0.5
+  ranking_loss_weight: 0.5
+  bce_loss_weight: 1.0
+  focal_alpha: 0.75
+  focal_gamma: 2.0
+  recursive_loss_weight: 0.05
+  detach_session_state: false
+  use_feature_cache: true
+  use_amp: false
+  early_stopping:
+    enabled: true
+    patience: 5
+    min_delta: 1.0e-4
+    restore_best: true
