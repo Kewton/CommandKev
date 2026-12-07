@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from .corpus import (
+    compute_corpus_stats,
+    load_corpus_stats_from_dir,
+    repo_stratified_task_split,
+    save_corpus_splits,
+    unseen_repo_split,
+)
 from .dataset import (
     BackboneFeatureCache,
     DataContaminationError,
@@ -23,23 +30,76 @@ from .extractor import (
     save_span_examples_jsonl,
     save_traces_jsonl,
 )
+from .git_replay import (
+    GitReplayResult,
+    GitReplayStats,
+    RepoReplaySpec,
+    replay_multiple_repositories,
+    replay_repository,
+)
+from .public_swe import (
+    ALLOWED_OPEN_LICENSES,
+    PublicSweImportResult,
+    PublicSweImportStats,
+    import_public_swe_corpus,
+    parse_swe_smith_row,
+    verify_open_dataset_license,
+)
+from .sanitizer import (
+    assert_no_local_paths,
+    discover_eval_task_ids_from_dir,
+    fetch_swebench_verified_ids,
+    find_local_path_leaks,
+    sanitize_guard_example,
+    sanitize_path_list,
+    sanitize_span_example,
+    sanitize_text,
+    sanitize_trace_record,
+    write_exclude_task_ids,
+)
 
 __all__ = [
+    "ALLOWED_OPEN_LICENSES",
     "BackboneFeatureCache",
     "DataContaminationError",
+    "GitReplayResult",
+    "GitReplayStats",
+    "PublicSweImportResult",
+    "PublicSweImportStats",
+    "RepoReplaySpec",
     "assert_no_excluded_tasks",
+    "assert_no_local_paths",
     "build_guard_micro_batches",
     "build_span_micro_batches",
+    "compute_corpus_stats",
+    "discover_eval_task_ids_from_dir",
     "extract_from_traces",
+    "fetch_swebench_verified_ids",
     "filter_excluded_examples",
+    "find_local_path_leaks",
     "generate_synthetic_traces",
+    "import_public_swe_corpus",
+    "load_corpus_stats_from_dir",
     "load_exclude_task_ids",
     "load_guard_examples_jsonl",
     "load_span_examples_jsonl",
     "load_traces_jsonl",
     "parse_git_diff_targets",
+    "parse_swe_smith_row",
+    "replay_multiple_repositories",
+    "replay_repository",
+    "repo_stratified_task_split",
+    "sanitize_guard_example",
+    "sanitize_path_list",
+    "sanitize_span_example",
+    "sanitize_text",
+    "sanitize_trace_record",
+    "save_corpus_splits",
     "save_guard_examples_jsonl",
     "save_span_examples_jsonl",
     "save_traces_jsonl",
     "split_by_group",
+    "unseen_repo_split",
+    "verify_open_dataset_license",
+    "write_exclude_task_ids",
 ]

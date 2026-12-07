@@ -63,6 +63,10 @@ uv run kev bench --weights /tmp/kev_ckpt/model.safetensors --config configs/trai
 
 # 6. Serve `/v1/kev/*` standalone (or shadow mode for initial production validation)
 uv run kev serve --config configs/serve_default.yaml --weights /tmp/kev_ckpt/model.safetensors --mode shadow --port 8081
+
+# 7. Build and audit a multi-language corpus (Source A MIT/Apache-2.0 SWE traces + Source B non-destructive git replay)
+uv run kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+uv run kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
 ```
 
 ---

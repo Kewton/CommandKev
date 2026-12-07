@@ -16,13 +16,18 @@ from .backends.heuristic import HeuristicBackend
 from .config import ServeConfig, TrainConfig, load_serve_config, load_train_config
 from .core.engine import CommandKevEngine
 from .data import (
+    RepoReplaySpec,
     assert_no_excluded_tasks,
     extract_from_traces,
     generate_synthetic_traces,
+    import_public_swe_corpus,
+    load_corpus_stats_from_dir,
     load_exclude_task_ids,
     load_guard_examples_jsonl,
     load_span_examples_jsonl,
     load_traces_jsonl,
+    replay_multiple_repositories,
+    save_corpus_splits,
     save_guard_examples_jsonl,
     save_span_examples_jsonl,
     save_traces_jsonl,
@@ -297,6 +302,76 @@ def _cmd_bench(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _cmd_corpus(args: argparse.Namespace) -> dict[str, Any]:
+    exclude_ids: set[str] = set()
+    if getattr(args, "exclude_tasks_file", None):
+        exclude_ids |= load_exclude_task_ids(args.exclude_tasks_file)
+
+    if args.corpus_action == "stats":
+        stats = load_corpus_stats_from_dir(args.corpus_dir, exclude_task_ids=exclude_ids)
+        return {"command": "corpus stats", "corpus_dir": str(args.corpus_dir), **stats}
+
+    if args.corpus_action == "build":
+        all_spans = []
+        all_guards = []
+
+        # Source A: pre-extracted directory or live MIT/Apache-2.0 HF import
+        if args.source_a_dir:
+            sd = Path(args.source_a_dir)
+            all_spans.extend(load_span_examples_jsonl(sd / "span.jsonl"))
+            all_guards.extend(load_guard_examples_jsonl(sd / "guard.jsonl"))
+        elif args.public_swe_resolved > 0 or args.public_swe_unresolved > 0:
+            res_a = import_public_swe_corpus(
+                dataset_id=args.public_swe_dataset,
+                target_resolved=args.public_swe_resolved,
+                target_unresolved=args.public_swe_unresolved,
+                exclude_task_ids=exclude_ids,
+            )
+            all_spans.extend(res_a.span_examples)
+            all_guards.extend(res_a.guard_examples)
+
+        # Source B: pre-extracted directory or live non-destructive git replay
+        if args.source_b_dir:
+            sd = Path(args.source_b_dir)
+            all_spans.extend(load_span_examples_jsonl(sd / "span.jsonl"))
+            all_guards.extend(load_guard_examples_jsonl(sd / "guard.jsonl"))
+        elif args.replay_repo:
+            specs: list[RepoReplaySpec] = []
+            for raw in args.replay_repo:
+                # Format: lang:repo_name:repo_path:count
+                parts = raw.split(":", 3)
+                if len(parts) != 4:
+                    raise ValueError(
+                        f"Invalid --replay-repo {raw!r}; expected 'lang:repo_name:repo_path:count'"
+                    )
+                lang_str, r_name, r_path, cnt_str = parts
+                specs.append(
+                    RepoReplaySpec(
+                        repo_path=Path(r_path),
+                        repo_name=r_name,
+                        language=lang_str,  # type: ignore[arg-type]
+                        target_sessions=int(cnt_str),
+                        enable_real_exec=not args.no_real_exec,
+                    )
+                )
+            res_b = replay_multiple_repositories(specs, exclude_task_ids=exclude_ids)
+            all_spans.extend(res_b.span_examples)
+            all_guards.extend(res_b.guard_examples)
+
+        holdout = set(args.holdout_repo) if args.holdout_repo else None
+        stats = save_corpus_splits(
+            args.out_dir,
+            span_examples=all_spans,
+            guard_examples=all_guards,
+            exclude_task_ids=exclude_ids,
+            holdout_repos=holdout,
+            seed=args.seed,
+        )
+        return {"command": "corpus build", "out_dir": str(args.out_dir), **stats}
+
+    raise ValueError(f"Unsupported corpus action: {args.corpus_action!r}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the `kev` CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -362,6 +437,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_bn.add_argument("--num-runs", type=int, default=20)
     p_bn.add_argument("--num-spans", type=int, default=16)
 
+    p_corp = sub.add_parser("corpus", help="Build and audit multi-language training corpora")
+    corp_sub = p_corp.add_subparsers(dest="corpus_action", required=True)
+
+    p_cb = corp_sub.add_parser("build", help="Merge/collect Source A & Source B and write splits")
+    p_cb.add_argument(
+        "--out-dir", required=True, help="Output directory for merged corpus & splits"
+    )
+    p_cb.add_argument(
+        "--source-a-dir", default=None, help="Pre-extracted Source A dir (span.jsonl/guard.jsonl)"
+    )
+    p_cb.add_argument(
+        "--source-b-dir", default=None, help="Pre-extracted Source B dir (span.jsonl/guard.jsonl)"
+    )
+    p_cb.add_argument("--public-swe-dataset", default="SWE-bench/SWE-smith-trajectories")
+    p_cb.add_argument("--public-swe-resolved", type=int, default=0)
+    p_cb.add_argument("--public-swe-unresolved", type=int, default=0)
+    p_cb.add_argument(
+        "--replay-repo",
+        action="append",
+        default=None,
+        help="Replay spec 'lang:repo_name:repo_path:count' (repeatable)",
+    )
+    p_cb.add_argument("--no-real-exec", action="store_true")
+    p_cb.add_argument("--exclude-tasks-file", default=None)
+    p_cb.add_argument("--holdout-repo", action="append", default=None)
+    p_cb.add_argument("--seed", type=int, default=42)
+
+    p_cs = corp_sub.add_parser(
+        "stats", help="Audit quality gates & contamination of a built corpus"
+    )
+    p_cs.add_argument(
+        "--corpus-dir", required=True, help="Directory containing all_span.jsonl/all_guard.jsonl"
+    )
+    p_cs.add_argument("--exclude-tasks-file", default=None)
+
     return parser
 
 
@@ -375,6 +485,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "eval": _cmd_eval,
         "serve": _cmd_serve,
         "bench": _cmd_bench,
+        "corpus": _cmd_corpus,
     }
     summary = handlers[args.subcommand](args)
     print(json.dumps(summary, indent=2, ensure_ascii=False))

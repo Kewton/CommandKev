@@ -517,10 +517,13 @@ class AgentTraceRecord(BaseModel):
     repo: str
     intent: str
     session_context: str = ""
+    language: str = ""
+    source: str = ""
     tool_outputs: list[TraceToolOutput] = Field(default_factory=list)
     spans: list[SpanItem] = Field(default_factory=list)
     actions: list[TraceAction] = Field(default_factory=list)
     git_diff: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("task_id", "repo")
     @classmethod
@@ -539,8 +542,11 @@ class SpanTrainingExample(BaseModel):
     repo: str
     intent: str
     session_context: str = ""
+    language: str = ""
+    source: str = ""
     spans: list[SpanItem]
     labels: list[float]
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("labels", mode="before")
     @classmethod
@@ -572,10 +578,13 @@ class GuardTrainingExample(BaseModel):
     task_id: str
     repo: str
     session_context: str = ""
+    language: str = ""
+    source: str = ""
     failed_history: str
     proposed_action: str
     repeat_failure_label: float
     scope_drift_label: float
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("repeat_failure_label", "scope_drift_label", mode="before")
     @classmethod

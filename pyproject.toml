@@ -30,6 +30,7 @@ server = [
     "uvicorn[standard]>=0.30",
 ]
 train = [
+    "datasets>=3.0",
     "transformers>=4.44",
 ]
 dev = [

@@ -1,4 +1,5 @@
 workspace/
+artifacts/
 .venv/
 __pycache__/
 *.py[cod]
