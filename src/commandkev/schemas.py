@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "0.1.1"
 
 
 def _reject_bool_number(value: Any, field_name: str) -> Any:
@@ -60,6 +60,8 @@ class AdapterConfig(BaseModel):
     rope_scaling: Literal["none", "ntk"] = "none"
     rope_scale_factor: float = 1.0
     norm_eps: float = 1e-5
+    feature_dropout: float = 0.25
+    l2_normalize_input: bool = False
 
     @field_validator(
         "hidden_size",
@@ -86,6 +88,14 @@ class AdapterConfig(BaseModel):
         if factor < 1.0:
             raise ValueError(f"rope_scale_factor must be >= 1.0, got {factor}")
         return factor
+
+    @field_validator("feature_dropout", mode="before")
+    @classmethod
+    def _check_feature_dropout(cls, value: Any) -> float:
+        p = _validate_finite_float(value, "feature_dropout")
+        if not 0.0 <= p < 1.0:
+            raise ValueError(f"feature_dropout must be in [0.0, 1.0), got {p}")
+        return p
 
     @field_validator("chunk_sizes", "encoder_layers_per_level", mode="before")
     @classmethod
@@ -133,11 +143,38 @@ class HeadSpec(BaseModel):
     head_hidden_dim: int = 128
     out_dim: int = 1
     temperature: float | list[float] = 1.0
+    recommended_threshold: float | list[float] | None = None
+    residual_init: float = 1.0
 
     @field_validator("head_hidden_dim", "out_dim", mode="before")
     @classmethod
     def _check_dims(cls, value: Any, info: Any) -> int:
         return _validate_positive_int(value, str(info.field_name), minimum=1)
+
+    @field_validator("residual_init", mode="before")
+    @classmethod
+    def _check_residual_init(cls, value: Any) -> float:
+        return _validate_finite_float(value, "residual_init")
+
+    @field_validator("recommended_threshold", mode="before")
+    @classmethod
+    def _check_recommended_threshold(cls, value: Any) -> float | list[float] | None:
+        if value is None:
+            return None
+        if isinstance(value, list):
+            if not value:
+                raise ValueError("recommended_threshold list must be non-empty")
+            out: list[float] = []
+            for v in value:
+                fv = _validate_finite_float(v, "recommended_threshold[]", positive=True)
+                if fv >= 1.0:
+                    raise ValueError(f"recommended_threshold[] must be in (0, 1), got {fv}")
+                out.append(fv)
+            return out
+        fv = _validate_finite_float(value, "recommended_threshold", positive=True)
+        if fv >= 1.0:
+            raise ValueError(f"recommended_threshold must be in (0, 1), got {fv}")
+        return fv
 
     @field_validator("temperature", mode="before")
     @classmethod
@@ -163,7 +200,23 @@ class HeadSpec(BaseModel):
                     f"temperature list length ({len(self.temperature)}) must equal "
                     f"out_dim ({self.out_dim})"
                 )
+        if isinstance(self.recommended_threshold, list):
+            if self.head_type == "span_scorer":
+                raise ValueError("span_scorer recommended_threshold must be a scalar float")
+            if len(self.recommended_threshold) != self.out_dim:
+                raise ValueError(
+                    f"recommended_threshold list length ({len(self.recommended_threshold)}) "
+                    f"must equal out_dim ({self.out_dim})"
+                )
         return self
+
+    def threshold_vector(self, default: float = 0.7) -> list[float]:
+        """Return recommended thresholds expanded to length `out_dim`."""
+        if self.recommended_threshold is None:
+            return [float(default)] * self.out_dim
+        if isinstance(self.recommended_threshold, list):
+            return list(self.recommended_threshold)
+        return [float(self.recommended_threshold)] * self.out_dim
 
     def temperature_vector(self) -> list[float]:
         """Return temperature expanded to length ``out_dim``."""

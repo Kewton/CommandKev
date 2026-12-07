@@ -1,0 +1,21 @@
+CommandKev
+Copyright 2026 Kewton
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Attributions & Architectural References:
+
+1. PHOTON Hierarchical Architecture Concept
+   CommandKev implements an independent bottom-up hierarchical context encoder
+   inspired by hierarchical multi-resolution sequence modeling ("PHOTON").
+
+2. Pretrained Backbone Models (Not Redistributed)
+   CommandKev does not redistribute pretrained model weights. When users load
+   third-party frozen backbones (e.g., Qwen/Qwen3.5-4B-Base, Qwen/Qwen3-0.6B-Base),
+   usage is governed by the respective model provider's license (such as the
+   Apache License 2.0 for Qwen open-weight models).
+
+3. Open-Source Runtime Dependencies
+   This project builds on open-source Python ecosystems including MLX, mlx-lm,
+   PyTorch, Hugging Face Transformers, safetensors, NumPy, Pydantic, and FastAPI,
+   each governed by its respective open-source license.

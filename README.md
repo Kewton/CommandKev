@@ -13,9 +13,13 @@ CommandKev does not decode a single text token. Using a bottom-up **PHOTON Hiera
 
 ## Architecture
 
-1. **Frozen Backbone** (`src/commandkev/backends/backbone.py`): `DummyBackbone` (deterministic hash-projection for CI/tests) or lazy `HuggingFaceBackbone` (`Qwen/Qwen3-0.6B`, etc.). Backbone weights are never serialized into head artifacts.
-2. **Trainable PHOTON Hierarchical Adapter** (`adapter.*`): `input_proj` → `input_norm` → multi-level `ConcatChunker`/`LinearChunker` + LLaMA-style `TransformerBlock` (real `cos`/`sin` RoPE with optional NTK scaling, GQA, SwiGLU, RMSNorm) → per-level masked mean pooling → learnable level fusion → `output_norm`.
-3. **Dynamically Mountable Multi-Heads + Temperature Scaling** (`heads.<name>.*`): Attach/detach `SpanScorerHead` (`test_log`, `code_search`, ...) and `GuardHead` independently via `.safetensors` + `<stem>.head_meta.json`.
+1. **Frozen Backbone** (`src/commandkev/backends/backbone.py`):
+   - `MlxNativeBackbone` (Apple Silicon zero-copy `mlx-lm` hidden state extraction skipping Vision Tower, Head-Tail truncation, dynamic batching).
+   - `HuggingFaceBackbone` (NVIDIA CUDA / Linux / CPU PyTorch Transformers) and `DummyBackbone` (deterministic hash-projection for CI/tests).
+   - One-line switchable presets: `configs/preset_qwen3_0.6b.yaml`, `configs/preset_qwen3.5_0.8b.yaml`, `configs/preset_qwen3.5_4b.yaml`.
+   - Backbone weights are never serialized into head artifacts.
+2. **Trainable PHOTON Low-Rank Bottleneck Adapter** (`adapter.*`): `RMSNorm(D_in)` (optional L2 norm) → training-only `FeatureDropout` → Low-Rank `input_proj` (`D_in -> 64`) → `input_norm` → multi-level `ConcatChunker`/`LinearChunker` + LLaMA-style `TransformerBlock` (real `cos`/`sin` RoPE with optional NTK scaling, GQA, SwiGLU, RMSNorm) → per-level masked mean pooling → learnable level fusion → `output_norm`.
+3. **Dynamically Mountable Multi-Heads + Regularized Calibration** (`heads.<name>.*`): Attach/detach `SpanScorerHead` and `GuardHead` independently with learnable cosine-similarity Residual Prior (`residual_alpha`), L2-regularized Temperature Scaling ($T \in [0.5, 3.0]$), and joint-FPR-bounded `recommended_threshold` saved in `<stem>.head_meta.json`.
 
 ---
 
@@ -40,10 +44,12 @@ uv sync --extra torch --extra train
 
 ```bash
 # 1. Extract leak-free (task_id-grouped) train/val datasets from traces + git diff
-#    (omit --traces to generate deterministic synthetic traces)
+#    (supports --exclude-tasks-file / --exclude-task-ids to guard against benchmark contamination;
+#     omit --traces to generate deterministic synthetic traces)
 uv run kev extract --synthetic 24 --out-dir /tmp/kev_data --val-ratio 0.25 --group-key task_id
 
 # 2. Train PHOTON Adapter + SpanScorerHead + GuardHead (with Backbone Feature Cache)
+#    (use configs/preset_qwen3_0.6b.yaml, preset_qwen3.5_0.8b.yaml, or preset_qwen3.5_4b.yaml for real models)
 uv run kev train --config configs/train_default.yaml --data-dir /tmp/kev_data --out-dir /tmp/kev_ckpt --backend auto
 
 # 3. Calibrate Temperature Scaling on validation set (updates model.head_meta.json)
@@ -96,3 +102,9 @@ uv run ruff check src tests
 uv run ruff format --check src tests
 uv run pytest -v
 ```
+
+---
+
+## Independent Clean-Room Implementation Disclaimer
+
+CommandKev is an independent, clean-room open-source implementation licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). It is not affiliated with, endorsed by, or derived from proprietary codebases or third-party model providers. Any pretrained backbone weights referenced in configuration examples (e.g., Qwen models) are downloaded directly by the user from their respective upstream sources under their own licenses and are not redistributed with this repository.

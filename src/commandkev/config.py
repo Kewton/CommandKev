@@ -21,14 +21,16 @@ class BackboneConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["dummy", "huggingface"] = "dummy"
+    kind: Literal["dummy", "huggingface", "mlx_native", "auto"] = "dummy"
     backbone_id: str = "dummy-hash-64"
     model_path: str | None = None
     hidden_size: int = 64
     max_tokens: int = 256
+    truncation_strategy: Literal["head_tail", "head", "tail"] = "head_tail"
+    micro_batch_size: int = 24
     device: str = "auto"
 
-    @field_validator("hidden_size", "max_tokens", mode="before")
+    @field_validator("hidden_size", "max_tokens", "micro_batch_size", mode="before")
     @classmethod
     def _check_ints(cls, value: Any, info: Any) -> int:
         return _validate_positive_int(value, str(info.field_name), minimum=1)
@@ -68,7 +70,7 @@ class TrainingHyperparams(BaseModel):
     learning_rate: float = 3e-3
     min_learning_rate: float = 1e-4
     warmup_ratio: float = 0.1
-    weight_decay: float = 1e-2
+    weight_decay: float = 5e-2
     max_grad_norm: float = 1.0
     epochs: int = 15
     micro_batch_size: int = 4
@@ -76,9 +78,11 @@ class TrainingHyperparams(BaseModel):
     ranking_margin: float = 0.5
     ranking_loss_weight: float = 0.5
     bce_loss_weight: float = 1.0
+    label_smoothing: float = 0.05
     focal_alpha: float = 0.75
     focal_gamma: float = 2.0
     recursive_loss_weight: float = 0.05
+    calibration_reg_lambda: float = 0.5
     detach_session_state: bool = False
     use_feature_cache: bool = True
     use_amp: bool = False
@@ -99,6 +103,14 @@ class TrainingHyperparams(BaseModel):
     def _check_pos_floats(cls, value: Any, info: Any) -> float:
         return _validate_finite_float(value, str(info.field_name), positive=True)
 
+    @field_validator("label_smoothing", mode="before")
+    @classmethod
+    def _check_label_smoothing(cls, value: Any) -> float:
+        val = _validate_finite_float(value, "label_smoothing")
+        if not 0.0 <= val < 0.5:
+            raise ValueError(f"label_smoothing must be in [0.0, 0.5), got {val}")
+        return val
+
     @field_validator(
         "min_learning_rate",
         "warmup_ratio",
@@ -109,6 +121,7 @@ class TrainingHyperparams(BaseModel):
         "focal_alpha",
         "focal_gamma",
         "recursive_loss_weight",
+        "calibration_reg_lambda",
         mode="before",
     )
     @classmethod

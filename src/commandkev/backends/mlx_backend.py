@@ -190,6 +190,10 @@ class MlxPhotonAdapter(nn.Module):
         self.backbone_hidden_size = backbone_hidden_size
         d = adapter_cfg.hidden_size
 
+        self.input_pre_norm = nn.RMSNorm(backbone_hidden_size, eps=adapter_cfg.norm_eps)
+        self.feature_dropout = (
+            nn.Dropout(adapter_cfg.feature_dropout) if adapter_cfg.feature_dropout > 0.0 else None
+        )
         self.input_proj = nn.Linear(backbone_hidden_size, d, bias=False)
         self.input_norm = nn.RMSNorm(d, eps=adapter_cfg.norm_eps)
 
@@ -236,7 +240,14 @@ class MlxPhotonAdapter(nn.Module):
         if seq_len == 0 or seq_len % align != 0:
             raise ValueError(f"Expected sequence length multiple of {align}, got T={seq_len}")
 
-        x = self.input_norm(self.input_proj(hidden.astype(mx.float32)))
+        h = hidden.astype(mx.float32)
+        if self.cfg.l2_normalize_input:
+            h_norm = mx.sqrt(mx.sum(h * h, axis=-1, keepdims=True) + 1e-8)
+            h = h / h_norm
+        h = self.input_pre_norm(h)
+        if self.training and self.feature_dropout is not None:
+            h = self.feature_dropout(h)
+        x = self.input_norm(self.input_proj(h))
         level_tensors: list[mx.array] = [x]
         for lv in range(self.cfg.levels):
             x = self.chunkers[lv](x)
@@ -269,8 +280,15 @@ class MlxPhotonAdapter(nn.Module):
         return repr_vec, coarse_vec, level_vecs
 
 
+def _row_cosine_mlx(a: mx.array, b: mx.array, eps: float = 1e-8) -> mx.array:
+    """Element-wise row cosine similarity `(..., D) -> (...,)`."""
+    na = mx.sqrt(mx.sum(a * a, axis=-1) + eps)
+    nb = mx.sqrt(mx.sum(b * b, axis=-1) + eps)
+    return mx.sum(a * b, axis=-1) / (na * nb + eps)
+
+
 class MlxSignalHead(nn.Module):
-    """Interaction MLP head shared by `SpanScorerHead` (out=1) and `GuardHead` (out=2)."""
+    """Interaction MLP head with learnable cosine-similarity Residual Prior."""
 
     def __init__(self, hidden_size: int, spec: HeadSpec, norm_eps: float = 1e-5) -> None:
         super().__init__()
@@ -278,13 +296,24 @@ class MlxSignalHead(nn.Module):
         self.fc1 = nn.Linear(5 * hidden_size, spec.head_hidden_dim, bias=True)
         self.norm = nn.RMSNorm(spec.head_hidden_dim, eps=norm_eps)
         self.fc2 = nn.Linear(spec.head_hidden_dim, spec.out_dim, bias=True)
+        self.residual_alpha = mx.full((spec.out_dim,), float(spec.residual_init), dtype=mx.float32)
 
     def __call__(self, primary: mx.array, context_a: mx.array, context_b: mx.array) -> mx.array:
         z = mx.concatenate(
             [primary, context_a, context_b, primary * context_a, primary * context_b],
             axis=-1,
         )
-        return self.fc2(self.norm(nn.silu(self.fc1(z))))
+        mlp_logits = self.fc2(self.norm(nn.silu(self.fc1(z))))
+        if self.spec.head_type == "span_scorer":
+            cos_sim = _row_cosine_mlx(primary, context_a)[..., None]
+            return mlp_logits + self.residual_alpha[None, :] * cos_sim
+
+        cos_repeat = _row_cosine_mlx(primary, context_a)
+        ctx_b_norm = mx.sqrt(mx.sum(context_b * context_b, axis=-1) + 1e-8)
+        has_ctx_b = (ctx_b_norm > 1e-3).astype(mx.float32)
+        drift_prior = has_ctx_b * (1.0 - _row_cosine_mlx(primary, context_b))
+        res_feats = mx.stack([cos_repeat, drift_prior], axis=-1)
+        return mlp_logits + self.residual_alpha[None, :] * res_feats
 
 
 class MlxSignalModel(nn.Module):
@@ -389,6 +418,7 @@ class MlxSignalBackend:
         )
         self.head_specs: dict[str, HeadSpec] = specs
         self.model = MlxSignalModel(adapter_cfg, self.backbone.hidden_size, specs)
+        self.model.eval()
         mx.eval(self.model.parameters())
 
         self._optimizer: optim.AdamW | None = None
@@ -447,6 +477,7 @@ class MlxSignalBackend:
         if hidden.shape[0] == 0:
             empty = np.zeros((0, self.hidden_size), dtype=np.float32)
             return EncodedTextResult(repr_vecs=empty, coarse_vecs=empty)
+        self.model.eval()
         h_mx = mx.array(np.ascontiguousarray(hidden, dtype=np.float32))
         v_mx = mx.array(np.ascontiguousarray(valid_lengths, dtype=np.int32))
         repr_mx, coarse_mx, _ = self.model.adapter.forward_levels(h_mx, v_mx)
@@ -456,16 +487,39 @@ class MlxSignalBackend:
             coarse_vecs=np.asarray(coarse_mx, dtype=np.float32),
         )
 
-    def encode_texts(self, texts: list[str]) -> EncodedTextResult:
-        if not texts:
-            empty = np.zeros((0, self.hidden_size), dtype=np.float32)
-            return EncodedTextResult(repr_vecs=empty, coarse_vecs=empty)
+    def _encode_texts_mx(self, texts: list[str]) -> tuple[mx.array, mx.array]:
+        """Encode texts staying purely on Metal Unified Memory when `MlxNativeBackbone` is active."""
+        self.model.eval()
+        zero_copy_fn = getattr(self.backbone, "encode_batch_mlx", None)
+        if callable(zero_copy_fn):
+            h_mx, v_mx = zero_copy_fn(
+                texts,
+                alignment=self.adapter_cfg.chunk_alignment,
+                max_position_embeddings=self.adapter_cfg.max_position_embeddings,
+            )
+            repr_mx, coarse_mx, _ = self.model.adapter.forward_levels(h_mx, v_mx)
+            return repr_mx, coarse_mx
+
         hidden, valid = self.backbone.encode_batch(
             texts,
             alignment=self.adapter_cfg.chunk_alignment,
             max_position_embeddings=self.adapter_cfg.max_position_embeddings,
         )
-        return self.encode_hidden(hidden, valid)
+        h_mx = mx.array(np.ascontiguousarray(hidden, dtype=np.float32))
+        v_mx = mx.array(np.ascontiguousarray(valid, dtype=np.int32))
+        repr_mx, coarse_mx, _ = self.model.adapter.forward_levels(h_mx, v_mx)
+        return repr_mx, coarse_mx
+
+    def encode_texts(self, texts: list[str]) -> EncodedTextResult:
+        if not texts:
+            empty = np.zeros((0, self.hidden_size), dtype=np.float32)
+            return EncodedTextResult(repr_vecs=empty, coarse_vecs=empty)
+        repr_mx, coarse_mx = self._encode_texts_mx(texts)
+        mx.eval(repr_mx, coarse_mx)
+        return EncodedTextResult(
+            repr_vecs=np.asarray(repr_mx, dtype=np.float32),
+            coarse_vecs=np.asarray(coarse_mx, dtype=np.float32),
+        )
 
     def _resolve_span_heads(self, head_names: list[str] | None) -> list[str]:
         if head_names:
@@ -490,25 +544,28 @@ class MlxSignalBackend:
             return ScoreSpansBackendResult(calibrated_probs=[], raw_logits=[])
 
         active_heads = self._resolve_span_heads(head_names)
-        intent_enc = self.encode_texts([intent])
-        span_enc = self.encode_texts([s.text for s in spans])
-
+        # Single fused backbone + adapter pass for [intent, *spans]
+        all_repr_mx, all_coarse_mx = self._encode_texts_mx([intent, *[s.text for s in spans]])
         n = len(spans)
-        intent_vec = mx.array(intent_enc.repr_vecs[0])  # (D,)
-        intent_exp = mx.broadcast_to(intent_vec[None, :], (n, self.hidden_size))
+        intent_vec_mx = all_repr_mx[0]  # (D,)
+        chunk_mx = all_repr_mx[1:]  # (N, D)
+        intent_exp = mx.broadcast_to(intent_vec_mx[None, :], (n, self.hidden_size))
         if session_state is not None and session_state.shape == (self.hidden_size,):
             sess_np = np.asarray(session_state, dtype=np.float32)
         else:
             sess_np = np.zeros((self.hidden_size,), dtype=np.float32)
         sess_exp = mx.broadcast_to(mx.array(sess_np)[None, :], (n, self.hidden_size))
-        chunk_mx = mx.array(span_enc.repr_vecs)  # (N, D)
+
+        head_logits_mx: list[mx.array] = [
+            self.model.heads[h_name](chunk_mx, intent_exp, sess_exp).reshape(n)
+            for h_name in active_heads
+        ]
+        mx.eval(*head_logits_mx, all_repr_mx, all_coarse_mx[0])
 
         head_probs: dict[str, list[float]] = {}
         head_logits: list[np.ndarray] = []
         head_prob_arrs: list[np.ndarray] = []
-        for h_name in active_heads:
-            logits_mx = self.model.heads[h_name](chunk_mx, intent_exp, sess_exp).reshape(n)
-            mx.eval(logits_mx)
+        for h_name, logits_mx in zip(active_heads, head_logits_mx, strict=True):
             logits_np = np.asarray(logits_mx, dtype=np.float32)
             temp = float(self.head_specs[h_name].temperature_vector()[0])
             probs_np = _sigmoid_np(logits_np / temp)
@@ -519,9 +576,11 @@ class MlxSignalBackend:
         mean_probs = np.mean(np.stack(head_prob_arrs, axis=0), axis=0)
         mean_logits = np.mean(np.stack(head_logits, axis=0), axis=0)
 
-        intent_np = intent_enc.repr_vecs[0]
-        intent_sims = [max(0.0, _cosine_np(intent_np, span_enc.repr_vecs[i])) for i in range(n)]
-        session_sims = [max(0.0, _cosine_np(sess_np, span_enc.repr_vecs[i])) for i in range(n)]
+        all_repr_np = np.asarray(all_repr_mx, dtype=np.float32)
+        intent_np = all_repr_np[0]
+        spans_np = all_repr_np[1:]
+        intent_sims = [max(0.0, _cosine_np(intent_np, spans_np[i])) for i in range(n)]
+        session_sims = [max(0.0, _cosine_np(sess_np, spans_np[i])) for i in range(n)]
 
         return ScoreSpansBackendResult(
             calibrated_probs=[float(p) for p in mean_probs],
@@ -529,7 +588,7 @@ class MlxSignalBackend:
             head_probs=head_probs,
             intent_sims=intent_sims,
             session_sims=session_sims,
-            intent_coarse=intent_enc.coarse_vecs[0].copy(),
+            intent_coarse=np.asarray(all_coarse_mx[0], dtype=np.float32).copy(),
         )
 
     def score_guard(
@@ -553,9 +612,9 @@ class MlxSignalBackend:
         if allowed_scope:
             action_text = f"{action_text} | scope: {', '.join(allowed_scope)}"
 
-        enc = self.encode_texts([action_text, failed_history])
-        action_mx = mx.array(enc.repr_vecs[0:1])
-        failed_mx = mx.array(enc.repr_vecs[1:2])
+        repr_mx, _ = self._encode_texts_mx([action_text, failed_history])
+        action_mx = repr_mx[0:1]
+        failed_mx = repr_mx[1:2]
         if session_state is not None and session_state.shape == (self.hidden_size,):
             sess_mx = mx.array(np.asarray(session_state, dtype=np.float32)[None, :])
         else:
@@ -581,6 +640,7 @@ class MlxSignalBackend:
         head_name: str = "span_scorer",
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return `(raw_logits, calibrated_probs)` of shape `(N,)` from cached backbone features."""
+        self.model.eval()
         i_h = mx.array(sample["intent_hidden"])
         i_v = mx.array(sample["intent_valid"])
         s_h = mx.array(sample["spans_hidden"])
@@ -611,6 +671,7 @@ class MlxSignalBackend:
         head_name: str = "guard",
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return `(raw_logits, calibrated_probs)` of shape `(B, 2)` from cached backbone features."""
+        self.model.eval()
         a_repr, _, _ = self.model.adapter.forward_levels(
             mx.array(batch["action_hidden"]), mx.array(batch["action_valid"])
         )
@@ -641,11 +702,13 @@ class MlxSignalBackend:
         ranking_margin: float = 0.5,
         ranking_loss_weight: float = 0.5,
         bce_loss_weight: float = 1.0,
+        label_smoothing: float = 0.0,
         recursive_loss_weight: float = 0.0,
         detach_session_state: bool = False,
     ) -> TrainStepMetrics:
         if not micro_batches:
             return TrainStepMetrics(total_loss=0.0, primary_loss=0.0)
+        self.model.train()
         optimizer = self._get_optimizer(learning_rate, weight_decay)
 
         def _loss_fn(model: MlxSignalModel, sample: dict[str, Any]) -> tuple[mx.array, mx.array]:
@@ -676,6 +739,7 @@ class MlxSignalBackend:
                 margin=ranking_margin,
                 ranking_weight=ranking_loss_weight,
                 bce_weight=bce_loss_weight,
+                label_smoothing=label_smoothing,
             )
             if recursive_loss_weight > 0.0:
                 aux = 0.5 * (
@@ -713,6 +777,7 @@ class MlxSignalBackend:
 
         optimizer.update(self.model, accum_grads)
         mx.eval(self.model.parameters(), optimizer.state)
+        self.model.eval()
 
         avg_total = total_val / n_micro
         avg_aux = aux_val / n_micro
@@ -733,11 +798,13 @@ class MlxSignalBackend:
         max_grad_norm: float = 1.0,
         focal_alpha: float = 0.75,
         focal_gamma: float = 2.0,
+        label_smoothing: float = 0.0,
         recursive_loss_weight: float = 0.0,
         detach_session_state: bool = False,
     ) -> TrainStepMetrics:
         if not micro_batches:
             return TrainStepMetrics(total_loss=0.0, primary_loss=0.0)
+        self.model.train()
         optimizer = self._get_optimizer(learning_rate, weight_decay)
 
         def _loss_fn(model: MlxSignalModel, batch: dict[str, Any]) -> tuple[mx.array, mx.array]:
@@ -759,7 +826,13 @@ class MlxSignalBackend:
 
             logits = model.heads[head_name](a_repr, f_repr, sess_coarse)
             targets = mx.array(batch["targets"], dtype=mx.float32)
-            primary = guard_focal_loss_mlx(logits, targets, alpha=focal_alpha, gamma=focal_gamma)
+            primary = guard_focal_loss_mlx(
+                logits,
+                targets,
+                alpha=focal_alpha,
+                gamma=focal_gamma,
+                label_smoothing=label_smoothing,
+            )
             if recursive_loss_weight > 0.0:
                 aux = 0.5 * (
                     recursive_consistency_loss_mlx(a_levels)
@@ -796,6 +869,7 @@ class MlxSignalBackend:
 
         optimizer.update(self.model, accum_grads)
         mx.eval(self.model.parameters(), optimizer.state)
+        self.model.eval()
 
         avg_total = total_val / n_micro
         avg_aux = aux_val / n_micro
@@ -889,6 +963,7 @@ class MlxSignalBackend:
 
         items = [(k, mx.array(v)) for k, v in tensors.items()]
         self.model.load_weights(items, strict=False)
+        self.model.eval()
         mx.eval(self.model.parameters())
         self._optimizer = None
         return meta

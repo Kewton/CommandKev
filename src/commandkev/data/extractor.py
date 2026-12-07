@@ -124,12 +124,16 @@ def _is_repeat_failure(action: TraceAction, prior_failures: list[TraceAction]) -
 
 def extract_from_traces(
     traces: list[AgentTraceRecord],
+    *,
+    exclude_task_ids: set[str] | None = None,
 ) -> tuple[list[SpanTrainingExample], list[GuardTrainingExample]]:
     """Extract supervised `score_spans` and `guard` training examples from raw traces."""
     span_examples: list[SpanTrainingExample] = []
     guard_examples: list[GuardTrainingExample] = []
 
     for trace in traces:
+        if exclude_task_ids and trace.task_id in exclude_task_ids:
+            continue
         diff_files, diff_symbols = parse_git_diff_targets(trace.git_diff)
         spans = _spans_from_trace(trace)
         if spans:

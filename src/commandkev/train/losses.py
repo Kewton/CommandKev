@@ -1,4 +1,4 @@
-"""Dual-backend loss functions: Ranking + BCE, Focal Loss, and Recursive Consistency Loss.
+"""Dual-backend loss functions: Smooth BCE + Margin Ranking, Smooth Focal, Recursive Consistency.
 
 MLX and PyTorch implementations are kept mathematically identical so both backends
 converge comparably and avoid importing the unused framework at module import time.
@@ -7,6 +7,19 @@ converge comparably and avoid importing the unused framework at module import ti
 from __future__ import annotations
 
 from typing import Any
+
+
+def _smooth_targets_mlx(targets: Any, label_smoothing: float) -> Any:
+    if label_smoothing <= 0.0:
+        return targets
+    return targets * (1.0 - label_smoothing) + 0.5 * label_smoothing
+
+
+def _smooth_targets_torch(targets: Any, label_smoothing: float) -> Any:
+    if label_smoothing <= 0.0:
+        return targets
+    return targets * (1.0 - label_smoothing) + 0.5 * label_smoothing
+
 
 # ---------------------------------------------------------------------------
 # MLX Losses
@@ -27,13 +40,14 @@ def span_ranking_bce_loss_mlx(
     margin: float = 0.5,
     ranking_weight: float = 0.5,
     bce_weight: float = 1.0,
+    label_smoothing: float = 0.0,
 ) -> tuple[Any, Any, Any]:
-    """Combined BCE + Pairwise Margin Ranking Loss for a single sample `(N,)` in MLX."""
+    """Combined Smooth BCE + Pairwise Margin Ranking Loss for a single sample `(N,)` in MLX."""
     import mlx.core as mx
 
-    bce = mx.mean(bce_with_logits_mlx(logits, labels))
+    smooth_y = _smooth_targets_mlx(labels, label_smoothing)
+    bce = mx.mean(bce_with_logits_mlx(logits, smooth_y))
 
-    # Pairwise margin ranking: for every (pos, neg) pair enforce logit_pos - logit_neg >= margin
     pos_mask = labels > 0.5
     neg_mask = labels <= 0.5
     pair_mask = (pos_mask[:, None] & neg_mask[None, :]).astype(mx.float32)
@@ -52,11 +66,13 @@ def guard_focal_loss_mlx(
     *,
     alpha: float = 0.75,
     gamma: float = 2.0,
+    label_smoothing: float = 0.0,
 ) -> Any:
-    """Binary Focal Loss with logits for `(B, 2)` guard outputs in MLX."""
+    """Binary Focal Loss with optional label smoothing for `(B, 2)` guard outputs in MLX."""
     import mlx.core as mx
 
-    bce = bce_with_logits_mlx(logits, targets)
+    smooth_y = _smooth_targets_mlx(targets, label_smoothing)
+    bce = bce_with_logits_mlx(logits, smooth_y)
     probs = mx.sigmoid(logits)
     p_t = probs * targets + (1.0 - probs) * (1.0 - targets)
     alpha_t = alpha * targets + (1.0 - alpha) * (1.0 - targets)
@@ -65,11 +81,7 @@ def guard_focal_loss_mlx(
 
 
 def recursive_consistency_loss_mlx(level_vecs: list[Any], eps: float = 1e-8) -> Any:
-    """Stop-gradient hierarchical cosine consistency loss across adjacent levels in MLX.
-
-    Computes ``mean(1 - cos(vec_lv, stop_gradient(vec_{lv+1})))`` to preserve multi-scale
-    alignment without representation collapse.
-    """
+    """Stop-gradient hierarchical cosine consistency loss across adjacent levels in MLX."""
     import mlx.core as mx
 
     if len(level_vecs) < 2:
@@ -104,11 +116,13 @@ def span_ranking_bce_loss_torch(
     margin: float = 0.5,
     ranking_weight: float = 0.5,
     bce_weight: float = 1.0,
+    label_smoothing: float = 0.0,
 ) -> tuple[Any, Any, Any]:
-    """Combined BCE + Pairwise Margin Ranking Loss for a single sample `(N,)` in PyTorch."""
+    """Combined Smooth BCE + Pairwise Margin Ranking Loss for a single sample `(N,)` in PyTorch."""
     import torch
 
-    bce = bce_with_logits_torch(logits, labels).mean()
+    smooth_y = _smooth_targets_torch(labels, label_smoothing)
+    bce = bce_with_logits_torch(logits, smooth_y).mean()
 
     pos_mask = labels > 0.5
     neg_mask = labels <= 0.5
@@ -131,11 +145,13 @@ def guard_focal_loss_torch(
     *,
     alpha: float = 0.75,
     gamma: float = 2.0,
+    label_smoothing: float = 0.0,
 ) -> Any:
-    """Binary Focal Loss with logits for `(B, 2)` guard outputs in PyTorch."""
+    """Binary Focal Loss with optional label smoothing for `(B, 2)` guard outputs in PyTorch."""
     import torch
 
-    bce = bce_with_logits_torch(logits, targets)
+    smooth_y = _smooth_targets_torch(targets, label_smoothing)
+    bce = bce_with_logits_torch(logits, smooth_y)
     probs = torch.sigmoid(logits)
     p_t = probs * targets + (1.0 - probs) * (1.0 - targets)
     alpha_t = alpha * targets + (1.0 - alpha) * (1.0 - targets)

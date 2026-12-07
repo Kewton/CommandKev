@@ -197,6 +197,10 @@ class TorchPhotonAdapter(nn.Module):
         self.backbone_hidden_size = backbone_hidden_size
         d = adapter_cfg.hidden_size
 
+        self.input_pre_norm = TorchRMSNorm(backbone_hidden_size, eps=adapter_cfg.norm_eps)
+        self.feature_dropout = (
+            nn.Dropout(adapter_cfg.feature_dropout) if adapter_cfg.feature_dropout > 0.0 else None
+        )
         self.input_proj = nn.Linear(backbone_hidden_size, d, bias=False)
         self.input_norm = TorchRMSNorm(d, eps=adapter_cfg.norm_eps)
         self.chunkers = nn.ModuleList([TorchChunker(cs, d) for cs in adapter_cfg.chunk_sizes])
@@ -241,7 +245,14 @@ class TorchPhotonAdapter(nn.Module):
         if seq_len == 0 or seq_len % align != 0:
             raise ValueError(f"Expected sequence length multiple of {align}, got T={seq_len}")
 
-        x = self.input_norm(self.input_proj(hidden.float()))
+        h = hidden.float()
+        if self.cfg.l2_normalize_input:
+            h_norm = torch.sqrt((h * h).sum(dim=-1, keepdim=True) + 1e-8)
+            h = h / h_norm
+        h = self.input_pre_norm(h)
+        if self.training and self.feature_dropout is not None:
+            h = self.feature_dropout(h)
+        x = self.input_norm(self.input_proj(h))
         level_tensors: list[torch.Tensor] = [x]
         cos_buf: torch.Tensor = self._rope_cos  # type: ignore[assignment]
         sin_buf: torch.Tensor = self._rope_sin  # type: ignore[assignment]
@@ -280,8 +291,15 @@ class TorchPhotonAdapter(nn.Module):
         return repr_vec, coarse_vec, level_vecs
 
 
+def _row_cosine_torch(a: torch.Tensor, b: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    """Element-wise row cosine similarity `(..., D) -> (...,)` matching `_row_cosine_mlx`."""
+    na = torch.sqrt((a * a).sum(dim=-1) + eps)
+    nb = torch.sqrt((b * b).sum(dim=-1) + eps)
+    return (a * b).sum(dim=-1) / (na * nb + eps)
+
+
 class TorchSignalHead(nn.Module):
-    """Interaction MLP head matching `MlxSignalHead` parameter names and math."""
+    """Interaction MLP head with learnable cosine-similarity Residual Prior matching MLX."""
 
     def __init__(self, hidden_size: int, spec: HeadSpec, norm_eps: float = 1e-5) -> None:
         super().__init__()
@@ -289,6 +307,9 @@ class TorchSignalHead(nn.Module):
         self.fc1 = nn.Linear(5 * hidden_size, spec.head_hidden_dim, bias=True)
         self.norm = TorchRMSNorm(spec.head_hidden_dim, eps=norm_eps)
         self.fc2 = nn.Linear(spec.head_hidden_dim, spec.out_dim, bias=True)
+        self.residual_alpha = nn.Parameter(
+            torch.full((spec.out_dim,), float(spec.residual_init), dtype=torch.float32)
+        )
 
     def forward(
         self,
@@ -300,7 +321,17 @@ class TorchSignalHead(nn.Module):
             [primary, context_a, context_b, primary * context_a, primary * context_b],
             dim=-1,
         )
-        return self.fc2(self.norm(F.silu(self.fc1(z))))
+        mlp_logits = self.fc2(self.norm(F.silu(self.fc1(z))))
+        if self.spec.head_type == "span_scorer":
+            cos_sim = _row_cosine_torch(primary, context_a).unsqueeze(-1)
+            return mlp_logits + self.residual_alpha.unsqueeze(0) * cos_sim
+
+        cos_repeat = _row_cosine_torch(primary, context_a)
+        ctx_b_norm = torch.sqrt((context_b * context_b).sum(dim=-1) + 1e-8)
+        has_ctx_b = (ctx_b_norm > 1e-3).to(dtype=mlp_logits.dtype)
+        drift_prior = has_ctx_b * (1.0 - _row_cosine_torch(primary, context_b))
+        res_feats = torch.stack([cos_repeat, drift_prior], dim=-1)
+        return mlp_logits + self.residual_alpha.unsqueeze(0) * res_feats
 
 
 class TorchSignalModel(nn.Module):
@@ -490,8 +521,7 @@ class TorchSignalBackend:
             return ScoreSpansBackendResult(calibrated_probs=[], raw_logits=[])
 
         active_heads = self._resolve_span_heads(head_names)
-        intent_enc = self.encode_texts([intent])
-        span_enc = self.encode_texts([s.text for s in spans])
+        all_enc = self.encode_texts([intent, *[s.text for s in spans]])
 
         n = len(spans)
         if session_state is not None and session_state.shape == (self.hidden_size,):
@@ -501,10 +531,10 @@ class TorchSignalBackend:
 
         self.model.eval()
         with torch.no_grad():
-            intent_t = torch.from_numpy(intent_enc.repr_vecs[0]).to(self.device)
+            intent_t = torch.from_numpy(all_enc.repr_vecs[0]).to(self.device)
             intent_exp = intent_t.unsqueeze(0).expand(n, self.hidden_size)
             sess_exp = torch.from_numpy(sess_np).to(self.device).unsqueeze(0).expand(n, -1)
-            chunk_t = torch.from_numpy(span_enc.repr_vecs).to(self.device)
+            chunk_t = torch.from_numpy(all_enc.repr_vecs[1:]).to(self.device)
 
             head_probs: dict[str, list[float]] = {}
             head_logits: list[np.ndarray] = []
@@ -521,9 +551,10 @@ class TorchSignalBackend:
         mean_probs = np.mean(np.stack(head_prob_arrs, axis=0), axis=0)
         mean_logits = np.mean(np.stack(head_logits, axis=0), axis=0)
 
-        intent_np = intent_enc.repr_vecs[0]
-        intent_sims = [max(0.0, _cosine_np(intent_np, span_enc.repr_vecs[i])) for i in range(n)]
-        session_sims = [max(0.0, _cosine_np(sess_np, span_enc.repr_vecs[i])) for i in range(n)]
+        intent_np = all_enc.repr_vecs[0]
+        spans_np = all_enc.repr_vecs[1:]
+        intent_sims = [max(0.0, _cosine_np(intent_np, spans_np[i])) for i in range(n)]
+        session_sims = [max(0.0, _cosine_np(sess_np, spans_np[i])) for i in range(n)]
 
         return ScoreSpansBackendResult(
             calibrated_probs=[float(p) for p in mean_probs],
@@ -531,7 +562,7 @@ class TorchSignalBackend:
             head_probs=head_probs,
             intent_sims=intent_sims,
             session_sims=session_sims,
-            intent_coarse=intent_enc.coarse_vecs[0].copy(),
+            intent_coarse=all_enc.coarse_vecs[0].copy(),
         )
 
     def score_guard(
@@ -654,6 +685,7 @@ class TorchSignalBackend:
         ranking_margin: float = 0.5,
         ranking_loss_weight: float = 0.5,
         bce_loss_weight: float = 1.0,
+        label_smoothing: float = 0.0,
         recursive_loss_weight: float = 0.0,
         detach_session_state: bool = False,
     ) -> TrainStepMetrics:
@@ -702,6 +734,7 @@ class TorchSignalBackend:
                     margin=ranking_margin,
                     ranking_weight=ranking_loss_weight,
                     bce_weight=bce_loss_weight,
+                    label_smoothing=label_smoothing,
                 )
                 if recursive_loss_weight > 0.0:
                     aux = 0.5 * (
@@ -744,6 +777,7 @@ class TorchSignalBackend:
         max_grad_norm: float = 1.0,
         focal_alpha: float = 0.75,
         focal_gamma: float = 2.0,
+        label_smoothing: float = 0.0,
         recursive_loss_weight: float = 0.0,
         detach_session_state: bool = False,
     ) -> TrainStepMetrics:
@@ -785,7 +819,11 @@ class TorchSignalBackend:
                     self.device
                 )
                 primary = guard_focal_loss_torch(
-                    logits.float(), targets, alpha=focal_alpha, gamma=focal_gamma
+                    logits.float(),
+                    targets,
+                    alpha=focal_alpha,
+                    gamma=focal_gamma,
+                    label_smoothing=label_smoothing,
                 )
                 if recursive_loss_weight > 0.0:
                     aux = 0.5 * (

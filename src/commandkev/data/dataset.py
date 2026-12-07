@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -15,24 +16,82 @@ from ..schemas import AdapterConfig, GuardTrainingExample, SpanTrainingExample
 _RecordT = TypeVar("_RecordT", SpanTrainingExample, GuardTrainingExample)
 
 
+class DataContaminationError(ValueError):
+    """Raised when benchmark-excluded task IDs are detected in a training split."""
+
+
+def load_exclude_task_ids(path: str | Path) -> set[str]:
+    """Load task IDs to exclude from either a newline-delimited text file or JSON file."""
+    p = Path(path)
+    text = p.read_text(encoding="utf-8").strip()
+    if not text:
+        return set()
+    if p.suffix.lower() == ".json" or text.startswith(("[", "{")):
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return {str(item).strip() for item in parsed if str(item).strip()}
+        if isinstance(parsed, dict) and isinstance(parsed.get("task_ids"), list):
+            return {str(item).strip() for item in parsed["task_ids"] if str(item).strip()}
+        raise ValueError(
+            f"Unsupported JSON format in {p}: expected list of task IDs or {{'task_ids': [...]}}"
+        )
+    ids: set[str] = set()
+    for line in text.splitlines():
+        cleaned = line.strip()
+        if cleaned and not cleaned.startswith("#"):
+            ids.add(cleaned)
+    return ids
+
+
+def filter_excluded_examples(
+    examples: list[_RecordT],
+    exclude_task_ids: set[str] | None,
+) -> tuple[list[_RecordT], int]:
+    """Remove any examples whose `task_id` belongs to `exclude_task_ids`."""
+    if not exclude_task_ids:
+        return list(examples), 0
+    kept = [ex for ex in examples if ex.task_id not in exclude_task_ids]
+    return kept, len(examples) - len(kept)
+
+
+def assert_no_excluded_tasks(
+    examples: list[_RecordT],
+    exclude_task_ids: set[str] | None,
+    *,
+    split_name: str = "train",
+) -> None:
+    """Audit that zero excluded benchmark task IDs appear in `examples`."""
+    if not exclude_task_ids:
+        return
+    leaked = sorted({ex.task_id for ex in examples if ex.task_id in exclude_task_ids})
+    if leaked:
+        raise DataContaminationError(
+            f"Benchmark contamination detected in {split_name} split: "
+            f"{len(leaked)} excluded task_id(s) present ({leaked[:5]})"
+        )
+
+
 def split_by_group(
     examples: list[_RecordT],
     *,
     group_key: Literal["task_id", "repo"] = "task_id",
     val_ratio: float = 0.2,
     seed: int = 42,
+    exclude_task_ids: set[str] | None = None,
 ) -> tuple[list[_RecordT], list[_RecordT]]:
     """Split examples into `(train, val)` strictly grouped by `task_id` or `repo`.
 
-    Guarantees zero leakage: no group key value ever appears in both splits.
+    Guarantees zero leakage: no group key value ever appears in both splits, and
+    no task in `exclude_task_ids` can enter the train split.
     """
     if not 0.0 <= val_ratio < 1.0:
         raise ValueError(f"val_ratio must be in [0.0, 1.0), got {val_ratio}")
-    if not examples:
+    filtered, _ = filter_excluded_examples(examples, exclude_task_ids)
+    if not filtered:
         return [], []
 
     grouped: dict[str, list[_RecordT]] = {}
-    for ex in examples:
+    for ex in filtered:
         key = str(getattr(ex, group_key))
         grouped.setdefault(key, []).append(ex)
 
@@ -55,11 +114,12 @@ def split_by_group(
         else:
             train_split.extend(grouped[g])
 
-    # Hard invariant: zero overlap between train and validation group IDs.
+    # Hard invariants: zero group overlap & zero benchmark contamination.
     train_ids = {str(getattr(ex, group_key)) for ex in train_split}
     val_ids = {str(getattr(ex, group_key)) for ex in val_split}
     if not train_ids.isdisjoint(val_ids):
         raise AssertionError("Data leakage detected between train and val splits")
+    assert_no_excluded_tasks(train_split, exclude_task_ids, split_name="train")
 
     return train_split, val_split
 

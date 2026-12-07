@@ -16,8 +16,10 @@ from .backends.heuristic import HeuristicBackend
 from .config import ServeConfig, TrainConfig, load_serve_config, load_train_config
 from .core.engine import CommandKevEngine
 from .data import (
+    assert_no_excluded_tasks,
     extract_from_traces,
     generate_synthetic_traces,
+    load_exclude_task_ids,
     load_guard_examples_jsonl,
     load_span_examples_jsonl,
     load_traces_jsonl,
@@ -43,7 +45,7 @@ def _build_serving_backend(cfg: ServeConfig) -> Any:
         return HeuristicBackend(hidden_size=cfg.adapter.hidden_size)
 
     resolved = select_backend_name("auto" if cfg.backend == "heuristic" else cfg.backend)
-    backbone = build_backbone(cfg.backbone)
+    backbone = build_backbone(cfg.backbone, preferred_backend=resolved)
     if resolved == "mlx":
         from .backends.mlx_backend import MlxSignalBackend
 
@@ -64,19 +66,39 @@ def _cmd_extract(args: argparse.Namespace) -> dict[str, Any]:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    exclude_ids: set[str] = set()
+    if args.exclude_tasks_file:
+        exclude_ids |= load_exclude_task_ids(args.exclude_tasks_file)
+    if args.exclude_task_ids:
+        for raw_item in args.exclude_task_ids:
+            for part in raw_item.split(","):
+                if part.strip():
+                    exclude_ids.add(part.strip())
+
     if args.traces:
         traces = load_traces_jsonl(args.traces)
     else:
         traces = generate_synthetic_traces(num_tasks=args.synthetic, seed=args.seed)
         save_traces_jsonl(traces, out_dir / "synthetic_traces.jsonl")
 
-    span_all, guard_all = extract_from_traces(traces)
+    excluded_traces = sum(1 for t in traces if t.task_id in exclude_ids)
+    span_all, guard_all = extract_from_traces(traces, exclude_task_ids=exclude_ids)
     span_train, span_val = split_by_group(
-        span_all, group_key=args.group_key, val_ratio=args.val_ratio, seed=args.seed
+        span_all,
+        group_key=args.group_key,
+        val_ratio=args.val_ratio,
+        seed=args.seed,
+        exclude_task_ids=exclude_ids,
     )
     guard_train, guard_val = split_by_group(
-        guard_all, group_key=args.group_key, val_ratio=args.val_ratio, seed=args.seed
+        guard_all,
+        group_key=args.group_key,
+        val_ratio=args.val_ratio,
+        seed=args.seed,
+        exclude_task_ids=exclude_ids,
     )
+    assert_no_excluded_tasks(span_train, exclude_ids, split_name="span_train")
+    assert_no_excluded_tasks(guard_train, exclude_ids, split_name="guard_train")
 
     save_span_examples_jsonl(span_train, out_dir / "span_train.jsonl")
     save_span_examples_jsonl(span_val, out_dir / "span_val.jsonl")
@@ -86,6 +108,7 @@ def _cmd_extract(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "command": "extract",
         "traces": len(traces),
+        "excluded_traces": excluded_traces,
         "group_key": args.group_key,
         "span_train": len(span_train),
         "span_val": len(span_val),
@@ -290,6 +313,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--out-dir", required=True, help="Output directory for train/val JSONL")
     p_ext.add_argument("--val-ratio", type=float, default=0.25)
     p_ext.add_argument("--group-key", choices=["task_id", "repo"], default="task_id")
+    p_ext.add_argument(
+        "--exclude-tasks-file",
+        default=None,
+        help="File (newline-delimited or JSON) of benchmark task IDs to exclude from training",
+    )
+    p_ext.add_argument(
+        "--exclude-task-ids",
+        action="append",
+        default=None,
+        help="Comma-separated or repeatable task IDs to exclude from training",
+    )
     p_ext.add_argument("--seed", type=int, default=42)
 
     p_tr = sub.add_parser("train", help="Train PHOTON adapter + signal heads")

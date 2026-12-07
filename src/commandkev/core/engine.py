@@ -86,6 +86,33 @@ class CommandKevEngine:
         """Release executor resources."""
         self._executor.shutdown(wait=False)
 
+    def _warmup_sync(self) -> None:
+        """Pre-compile backend GPU/Metal kernels on the inference executor thread."""
+        if self.backend.backend_name == "heuristic":
+            return
+        warmup_spans = [
+            SpanItem(span_id="warm-0", text="Traceback File src/app.py line 10 ValueError"),
+            SpanItem(span_id="warm-1", text="PASSED tests/test_app.py::test_ok in 0.01s"),
+        ]
+        try:
+            self.backend.score_spans(
+                intent="Fix ValueError in src/app.py",
+                spans=warmup_spans,
+            )
+            self.backend.score_guard(
+                proposed_action="pytest tests/test_app.py",
+                failed_history="pytest tests/test_app.py ValueError",
+            )
+        except Exception as exc:  # pragma: no cover - best-effort startup warmup
+            _logger.warning("Backend warmup failed (%s); continuing lazily", type(exc).__name__)
+
+    async def warmup(self) -> None:
+        """Warm up non-heuristic backends inside the single-worker inference thread."""
+        if self.backend.backend_name == "heuristic":
+            return
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(self._executor, self._warmup_sync)
+
     async def _run_with_guard(self, fn: Callable[[], _T]) -> tuple[_T | None, str | None]:
         """Run a synchronous backend call with semaphore arbitration and strict Fail-Open timeout."""
         timeout_s = self.config.timeout_ms / 1000.0
@@ -107,22 +134,30 @@ class CommandKevEngine:
 
         loop = asyncio.get_running_loop()
 
-        async def _execute_and_release() -> _T:
+        def _deadline_checked_fn() -> _T | None:
+            # Skip work if the request already timed out while queued on the executor thread.
+            if self._clock() >= deadline:
+                return None
+            return fn()
+
+        async def _execute_and_release() -> _T | None:
             try:
-                return await loop.run_in_executor(self._executor, fn)
+                return await loop.run_in_executor(self._executor, _deadline_checked_fn)
             finally:
                 if acquired and sem is not None:
                     sem.release()
 
         task = asyncio.create_task(_execute_and_release())
 
-        def _swallow_detached_exc(done_task: asyncio.Task[_T]) -> None:
+        def _swallow_detached_exc(done_task: asyncio.Task[_T | None]) -> None:
             if not done_task.cancelled():
                 _ = done_task.exception()
 
         remaining = max(0.0, deadline - self._clock())
         try:
             result = await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
+            if result is None:
+                return None, "timeout"
             return result, None
         except TimeoutError:
             task.add_done_callback(_swallow_detached_exc)
@@ -441,8 +476,20 @@ class CommandKevEngine:
             else:
                 guard_res = guarded_res
 
-        repeat_triggered = guard_res.repeat_failure_prob >= self.config.repeat_failure_threshold
-        drift_triggered = guard_res.scope_drift_prob >= self.config.scope_drift_threshold
+        eff_repeat_th = self.config.repeat_failure_threshold
+        eff_drift_th = self.config.scope_drift_threshold
+        head_specs = getattr(self.backend, "head_specs", None)
+        if (
+            not fallback_used
+            and isinstance(head_specs, dict)
+            and request.head_name in head_specs
+            and head_specs[request.head_name].recommended_threshold is not None
+        ):
+            rec_ths = head_specs[request.head_name].threshold_vector(default=eff_repeat_th)
+            eff_repeat_th, eff_drift_th = rec_ths[0], rec_ths[1]
+
+        repeat_triggered = guard_res.repeat_failure_prob >= eff_repeat_th
+        drift_triggered = guard_res.scope_drift_prob >= eff_drift_th
 
         reasons: list[str] = []
         if repeat_triggered:

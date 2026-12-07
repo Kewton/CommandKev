@@ -96,6 +96,7 @@ class SignalBackend(Protocol):
         ranking_margin: float = 0.5,
         ranking_loss_weight: float = 0.5,
         bce_loss_weight: float = 1.0,
+        label_smoothing: float = 0.0,
         recursive_loss_weight: float = 0.0,
         detach_session_state: bool = False,
     ) -> TrainStepMetrics: ...
@@ -110,6 +111,7 @@ class SignalBackend(Protocol):
         max_grad_norm: float = 1.0,
         focal_alpha: float = 0.75,
         focal_gamma: float = 2.0,
+        label_smoothing: float = 0.0,
         recursive_loss_weight: float = 0.0,
         detach_session_state: bool = False,
     ) -> TrainStepMetrics: ...

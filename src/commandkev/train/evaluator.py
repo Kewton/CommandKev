@@ -105,14 +105,15 @@ def evaluate_backend(
     span_val: list[SpanTrainingExample],
     guard_val: list[GuardTrainingExample],
     token_budget: int = 500,
-    repeat_threshold: float = 0.7,
-    drift_threshold: float = 0.7,
+    repeat_threshold: float | None = None,
+    drift_threshold: float | None = None,
     span_head_name: str = "span_scorer",
     guard_head_name: str = "guard",
     latency_runs: int = 10,
+    feature_cache: BackboneFeatureCache | None = None,
 ) -> EvalReport:
     """Evaluate a live backend instance on validation splits and measure live p50/p95 latency."""
-    cache = BackboneFeatureCache(backend.backbone)
+    cache = feature_cache if feature_cache is not None else BackboneFeatureCache(backend.backbone)
 
     recalls_protected: list[float] = []
     recalls_score_only: list[float] = []
@@ -178,8 +179,12 @@ def evaluate_backend(
         guard_nll = compute_nll(g_logits, g_targets, 1.0)
         guard_ece = compute_ece(g_probs, g_targets)
 
+        default_ths = backend.head_specs[guard_head_name].threshold_vector(default=0.7)
+        eff_repeat_th = default_ths[0] if repeat_threshold is None else repeat_threshold
+        eff_drift_th = default_ths[1] if drift_threshold is None else drift_threshold
+
         # Evaluate block decision: positive if either repeat_failure or scope_drift is positive
-        pred_block = (g_probs[:, 0] >= repeat_threshold) | (g_probs[:, 1] >= drift_threshold)
+        pred_block = (g_probs[:, 0] >= eff_repeat_th) | (g_probs[:, 1] >= eff_drift_th)
         true_block = (g_targets[:, 0] > 0.5) | (g_targets[:, 1] > 0.5)
         tp = int(np.sum(pred_block & true_block))
         fp = int(np.sum(pred_block & (~true_block)))
@@ -246,8 +251,8 @@ def evaluate_weights(
     guard_val: list[GuardTrainingExample],
     token_budget: int = 500,
     backend_name: str = "auto",
-    repeat_threshold: float = 0.7,
-    drift_threshold: float = 0.7,
+    repeat_threshold: float | None = None,
+    drift_threshold: float | None = None,
 ) -> EvalReport:
     """Load saved weights into the selected backend and run full evaluation."""
     backend = build_trainable_backend(cfg, backend_name=backend_name)

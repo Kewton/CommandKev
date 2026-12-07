@@ -64,6 +64,7 @@ def expected_adapter_shapes(
     kv_dim = adapter_cfg.num_key_value_heads * adapter_cfg.head_dim
 
     shapes: dict[str, tuple[int, ...]] = {
+        "adapter.input_pre_norm.weight": (backbone_hidden_size,),
         "adapter.input_proj.weight": (d, backbone_hidden_size),
         "adapter.input_norm.weight": (d,),
         "adapter.level_weights": (adapter_cfg.levels + 1,),
@@ -101,6 +102,7 @@ def expected_head_shapes(
         f"{prefix}.norm.weight": (h_dim,),
         f"{prefix}.fc2.weight": (out_dim, h_dim),
         f"{prefix}.fc2.bias": (out_dim,),
+        f"{prefix}.residual_alpha": (out_dim,),
     }
 
 
@@ -327,8 +329,10 @@ def update_head_temperature(
     weights_path: str | Path,
     head_name: str,
     temperature: float | list[float],
+    *,
+    recommended_threshold: float | list[float] | None = None,
 ) -> HeadMeta:
-    """Update `heads.<head_name>.temperature` in the paired metadata file atomically."""
+    """Update `heads.<head_name>.temperature` (and optional threshold) atomically."""
     w_path = Path(weights_path)
     m_path = resolve_meta_path(w_path)
     raw_meta = json.loads(m_path.read_text(encoding="utf-8"))
@@ -343,6 +347,12 @@ def update_head_temperature(
         head_hidden_dim=old_spec.head_hidden_dim,
         out_dim=old_spec.out_dim,
         temperature=temperature,
+        recommended_threshold=(
+            recommended_threshold
+            if recommended_threshold is not None
+            else old_spec.recommended_threshold
+        ),
+        residual_init=old_spec.residual_init,
     )
     updated_heads = dict(meta.heads)
     updated_heads[head_name] = new_spec

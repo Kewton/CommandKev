@@ -106,7 +106,7 @@ def build_trainable_backend(
 ) -> Any:
     """Instantiate an MLX or PyTorch backend configured from `TrainConfig`."""
     resolved = select_backend_name(backend_name)
-    backbone = build_backbone(cfg.backbone)
+    backbone = build_backbone(cfg.backbone, preferred_backend=resolved)
     if resolved == "mlx":
         from ..backends.mlx_backend import MlxSignalBackend
 
@@ -172,10 +172,44 @@ def _write_eval_log(log_path: Path, entry: dict[str, Any]) -> None:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def _bce_np(logits: np.ndarray, targets: np.ndarray) -> float:
+def _span_val_loss_np(
+    logits: np.ndarray,
+    labels: np.ndarray,
+    *,
+    margin: float,
+    ranking_weight: float,
+    bce_weight: float,
+    label_smoothing: float,
+) -> float:
     clipped = np.clip(logits, -60.0, 60.0)
-    loss = np.logaddexp(0.0, clipped) - clipped * targets
-    return float(np.mean(loss))
+    smooth_y = labels * (1.0 - label_smoothing) + 0.5 * label_smoothing
+    bce = float(np.mean(np.logaddexp(0.0, clipped) - clipped * smooth_y))
+    pos_mask = labels > 0.5
+    neg_mask = ~pos_mask
+    if np.any(pos_mask) and np.any(neg_mask):
+        diff = logits[pos_mask, None] - logits[None, neg_mask]
+        ranking = float(np.mean(np.maximum(margin - diff, 0.0)))
+    else:
+        ranking = 0.0
+    return bce_weight * bce + ranking_weight * ranking
+
+
+def _guard_val_loss_np(
+    logits: np.ndarray,
+    targets: np.ndarray,
+    *,
+    alpha: float,
+    gamma: float,
+    label_smoothing: float,
+) -> float:
+    clipped = np.clip(logits, -60.0, 60.0)
+    smooth_y = targets * (1.0 - label_smoothing) + 0.5 * label_smoothing
+    bce = np.logaddexp(0.0, clipped) - clipped * smooth_y
+    probs = 1.0 / (1.0 + np.exp(-clipped))
+    p_t = probs * targets + (1.0 - probs) * (1.0 - targets)
+    alpha_t = alpha * targets + (1.0 - alpha) * (1.0 - targets)
+    focal = alpha_t * np.power(np.maximum(1.0 - p_t, 1e-6), gamma) * bce
+    return float(np.mean(focal))
 
 
 def _evaluate_validation_loss(
@@ -183,6 +217,7 @@ def _evaluate_validation_loss(
     span_val_batches: list[dict[str, Any]],
     guard_val_batches: list[dict[str, Any]],
     *,
+    hp: TrainingHyperparams,
     span_head_name: str,
     guard_head_name: str,
 ) -> float:
@@ -190,11 +225,28 @@ def _evaluate_validation_loss(
     if span_val_batches and span_head_name in backend.head_specs:
         for sample in span_val_batches:
             logits, _ = backend.predict_spans_from_hidden(sample, head_name=span_head_name)
-            losses.append(_bce_np(logits, sample["labels"]))
+            losses.append(
+                _span_val_loss_np(
+                    logits,
+                    sample["labels"],
+                    margin=hp.ranking_margin,
+                    ranking_weight=hp.ranking_loss_weight,
+                    bce_weight=hp.bce_loss_weight,
+                    label_smoothing=hp.label_smoothing,
+                )
+            )
     if guard_val_batches and guard_head_name in backend.head_specs:
         for batch in guard_val_batches:
             logits, _ = backend.predict_guard_from_hidden(batch, head_name=guard_head_name)
-            losses.append(_bce_np(logits, batch["targets"]))
+            losses.append(
+                _guard_val_loss_np(
+                    logits,
+                    batch["targets"],
+                    alpha=hp.focal_alpha,
+                    gamma=hp.focal_gamma,
+                    label_smoothing=hp.label_smoothing,
+                )
+            )
     return float(np.mean(losses)) if losses else 0.0
 
 
@@ -274,6 +326,7 @@ def train_model(
                     ranking_margin=hp.ranking_margin,
                     ranking_loss_weight=hp.ranking_loss_weight,
                     bce_loss_weight=hp.bce_loss_weight,
+                    label_smoothing=hp.label_smoothing,
                     recursive_loss_weight=hp.recursive_loss_weight,
                     detach_session_state=hp.detach_session_state,
                 )
@@ -310,6 +363,7 @@ def train_model(
                     max_grad_norm=hp.max_grad_norm,
                     focal_alpha=hp.focal_alpha,
                     focal_gamma=hp.focal_gamma,
+                    label_smoothing=hp.label_smoothing,
                     recursive_loss_weight=hp.recursive_loss_weight,
                     detach_session_state=hp.detach_session_state,
                 )
@@ -336,6 +390,7 @@ def train_model(
                 backend,
                 span_val_batches,
                 guard_val_batches,
+                hp=hp,
                 span_head_name=span_head_name,
                 guard_head_name=guard_head_name,
             )

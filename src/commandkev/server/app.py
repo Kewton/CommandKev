@@ -76,6 +76,8 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if resolved_engine.backend.backend_name != "heuristic":
+            await resolved_engine.warmup()
         try:
             yield
         finally:

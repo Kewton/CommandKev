@@ -1,11 +1,11 @@
-"""Frozen backbone extractors (DummyBackbone and lazy HuggingFaceBackbone) and length alignment."""
+"""Frozen backbone extractors (Dummy, MLX Native via mlx-lm, HuggingFace PyTorch) and alignment."""
 
 from __future__ import annotations
 
 import hashlib
 import math
 import re
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -14,16 +14,33 @@ from ..config import BackboneConfig
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+|[^\sA-Za-z0-9_]")
 
 
+def truncate_token_ids(
+    token_ids: list[int],
+    max_tokens: int,
+    *,
+    strategy: Literal["head_tail", "head", "tail"] = "head_tail",
+) -> list[int]:
+    """Truncate a token sequence preserving both head (location) and tail (traceback/error)."""
+    if len(token_ids) <= max_tokens:
+        return token_ids
+    if max_tokens <= 0:
+        return []
+    if strategy == "head":
+        return token_ids[:max_tokens]
+    if strategy == "tail":
+        return token_ids[-max_tokens:]
+    head_len = max_tokens // 2
+    tail_len = max_tokens - head_len
+    if head_len == 0:
+        return token_ids[-tail_len:]
+    return token_ids[:head_len] + token_ids[-tail_len:]
+
+
 def compute_level_valid_steps(
     valid_lengths: np.ndarray,
     chunk_sizes: list[int],
 ) -> list[np.ndarray]:
-    """Compute per-level valid step counts for token (stride=1) and each chunked level.
-
-    Level 0: ``valid_lengths`` (token stride = 1)
-    Level k >= 1 (stride S_k = prod(chunk_sizes[:k])):
-        ``0`` if ``valid_lengths == 0`` else ``ceil(valid_lengths / S_k)``.
-    """
+    """Compute per-level valid step counts for token (stride=1) and each chunked level."""
     vl = np.asarray(valid_lengths, dtype=np.int32).reshape(-1)
     steps: list[np.ndarray] = [vl]
     stride = 1
@@ -42,14 +59,7 @@ def pad_hidden_batch(
     max_position_embeddings: int,
     tail_priority: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Normalize variable-length hidden sequences into a chunk-aligned float32 batch.
-
-    Contract:
-    - ``max_aligned = (max_position_embeddings // alignment) * alignment``
-    - ``T_raw == 0`` -> zero-padded to batch ``T >= alignment`` with ``valid_len = 0``
-    - ``T_raw > max_aligned`` -> truncated to ``max_aligned`` (tail-first when ``tail_priority=True``)
-    - ``0 < T_raw <= max_aligned`` -> right-padded with ``0.0`` to a multiple of ``alignment``
-    """
+    """Normalize variable-length hidden sequences into a chunk-aligned float32 batch."""
     if alignment < 1:
         raise ValueError(f"alignment must be >= 1, got {alignment}")
     max_aligned = (max_position_embeddings // alignment) * alignment
@@ -127,12 +137,14 @@ class DummyBackbone:
         hidden_size: int = 64,
         vocab_size: int = 4096,
         max_tokens: int = 256,
+        truncation_strategy: Literal["head_tail", "head", "tail"] = "head_tail",
         seed: int = 202604,
     ) -> None:
         self.backbone_id = backbone_id
         self.hidden_size = hidden_size
         self.vocab_size = vocab_size
         self.max_tokens = max_tokens
+        self.truncation_strategy = truncation_strategy
 
         rng = np.random.default_rng(seed + hidden_size)
         table = rng.standard_normal((vocab_size, hidden_size)).astype(np.float32)
@@ -142,12 +154,12 @@ class DummyBackbone:
     def _tokenize(self, text: str) -> list[int]:
         if not text or not text.strip():
             return []
-        tokens = _WORD_RE.findall(text.lower())[: self.max_tokens]
+        tokens = _WORD_RE.findall(text.lower())
         ids: list[int] = []
         for tok in tokens:
             digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=4).digest()
             ids.append(int.from_bytes(digest, "little") % self.vocab_size)
-        return ids
+        return truncate_token_ids(ids, self.max_tokens, strategy=self.truncation_strategy)
 
     def encode_sequence(self, text: str) -> np.ndarray:
         """Encode a single text to `(T_raw, hidden_size)` float32 hidden states."""
@@ -174,8 +186,27 @@ class DummyBackbone:
         )
 
 
-class HuggingFaceBackbone:
-    """Lazy-imported frozen HuggingFace AutoModel feature extractor (e.g. `Qwen/Qwen3.5-4B-Base`)."""
+def _extract_mlx_hidden_size(model: Any) -> int:
+    """Resolve text hidden_size from an `mlx-lm` model or multimodal wrapper."""
+    args = getattr(model, "args", None)
+    if args is not None:
+        if hasattr(args, "hidden_size") and getattr(args, "hidden_size", None) is not None:
+            return int(args.hidden_size)
+        text_cfg = getattr(args, "text_config", None)
+        if isinstance(text_cfg, dict) and "hidden_size" in text_cfg:
+            return int(text_cfg["hidden_size"])
+        if text_cfg is not None and hasattr(text_cfg, "hidden_size"):
+            return int(text_cfg.hidden_size)
+    lm = getattr(model, "language_model", model)
+    inner = getattr(lm, "model", lm)
+    embed = getattr(inner, "embed_tokens", None)
+    if embed is not None and hasattr(embed, "weight"):
+        return int(embed.weight.shape[-1])
+    raise ValueError(f"Could not determine hidden_size from mlx-lm model {type(model).__name__}")
+
+
+class MlxNativeBackbone:
+    """Zero-copy Apple Silicon MLX native backbone powered by `mlx-lm` (no PyTorch MPS)."""
 
     def __init__(
         self,
@@ -183,6 +214,175 @@ class HuggingFaceBackbone:
         *,
         model_path: str | None = None,
         max_tokens: int = 256,
+        truncation_strategy: Literal["head_tail", "head", "tail"] = "head_tail",
+        micro_batch_size: int = 24,
+    ) -> None:
+        try:
+            import mlx.core as mx
+            import mlx_lm
+        except ImportError as exc:
+            raise RuntimeError(
+                "MlxNativeBackbone requires `mlx` and `mlx-lm` "
+                "(install with `uv sync --extra mlx`)."
+            ) from exc
+
+        self._mx: Any = mx
+        self.backbone_id = model_id
+        self.max_tokens = max_tokens
+        self.truncation_strategy = truncation_strategy
+        self._micro_batch_size = max(1, int(micro_batch_size))
+
+        source = model_path if model_path else model_id
+        raw_model, tokenizer = mlx_lm.load(source)
+        # Skip multimodal vision tower and unwrap directly to the text hidden-state encoder.
+        lm = getattr(raw_model, "language_model", raw_model)
+        inner = getattr(lm, "model", lm)
+        inner.eval()
+        # Materialize all weights up front so cross-thread FastAPI inference stays stream-safe.
+        mx.eval(inner.parameters())
+
+        self._model: Any = inner
+        self._tokenizer: Any = tokenizer
+        self.hidden_size: int = _extract_mlx_hidden_size(raw_model)
+        pad_id = getattr(tokenizer, "pad_token_id", None)
+        if pad_id is None:
+            pad_id = getattr(tokenizer, "eos_token_id", 0)
+        self._pad_token_id: int = int(pad_id or 0)
+
+    def _encode_ids(self, text: str) -> list[int]:
+        if not text or not text.strip():
+            return []
+        ids = list(self._tokenizer.encode(text, add_special_tokens=False))
+        return truncate_token_ids(ids, self.max_tokens, strategy=self.truncation_strategy)
+
+    def encode_batch_mlx(
+        self,
+        texts: list[str],
+        *,
+        alignment: int,
+        max_position_embeddings: int,
+    ) -> tuple[Any, Any]:
+        """Zero-copy MLX hidden-state extraction returning `(hidden_mx, valid_lengths_mx)`."""
+        mx = self._mx
+        max_aligned = (max_position_embeddings // alignment) * alignment
+        if max_aligned < alignment:
+            raise ValueError(
+                f"max_position_embeddings ({max_position_embeddings}) < alignment ({alignment})"
+            )
+
+        bsz = len(texts)
+        if bsz == 0:
+            return (
+                mx.zeros((0, alignment, self.hidden_size), dtype=mx.float32),
+                mx.zeros((0,), dtype=mx.int32),
+            )
+
+        effective_max = min(self.max_tokens, max_aligned)
+        all_ids = [
+            truncate_token_ids(
+                self._encode_ids(t), effective_max, strategy=self.truncation_strategy
+            )
+            for t in texts
+        ]
+        valid_lens = [len(ids) for ids in all_ids]
+        max_len = max(valid_lens)
+        if max_len == 0:
+            return (
+                mx.zeros((bsz, alignment, self.hidden_size), dtype=mx.float32),
+                mx.zeros((bsz,), dtype=mx.int32),
+            )
+
+        target_len = min(int(math.ceil(max_len / alignment) * alignment), max_aligned)
+        non_empty_indices = [i for i, vl in enumerate(valid_lens) if vl > 0]
+
+        # Run batched causal forward only on non-empty rows, right-padded to batch max_len.
+        # Because causal attention masks future positions, valid positions 0..vl-1 are
+        # strictly unaffected by right padding tokens.
+        out_rows: dict[int, Any] = {}
+        for start in range(0, len(non_empty_indices), self._micro_batch_size):
+            sub_indices = non_empty_indices[start : start + self._micro_batch_size]
+            sub_ids = [all_ids[i] for i in sub_indices]
+            sub_max = max(len(ids) for ids in sub_ids)
+            padded_ids = [ids + [self._pad_token_id] * (sub_max - len(ids)) for ids in sub_ids]
+            id_arr = mx.array(padded_ids, dtype=mx.int32)
+            hidden_sub = self._model(id_arr).astype(mx.float32)  # (b_sub, sub_max, D_in)
+
+            # Zero out right-padding slots and pad along time to `target_len`.
+            pos = mx.arange(sub_max, dtype=mx.int32)[None, :]
+            sub_vl = mx.array([len(ids) for ids in sub_ids], dtype=mx.int32)
+            valid_mask = (pos < sub_vl[:, None]).astype(mx.float32)[..., None]
+            hidden_sub = hidden_sub * valid_mask
+            if sub_max < target_len:
+                pad_tail = mx.zeros(
+                    (len(sub_indices), target_len - sub_max, self.hidden_size),
+                    dtype=mx.float32,
+                )
+                hidden_sub = mx.concatenate([hidden_sub, pad_tail], axis=1)
+
+            for local_i, orig_i in enumerate(sub_indices):
+                out_rows[orig_i] = hidden_sub[local_i]
+
+        zero_row = mx.zeros((target_len, self.hidden_size), dtype=mx.float32)
+        stacked = mx.stack([out_rows.get(i, zero_row) for i in range(bsz)], axis=0)
+        vl_mx = mx.array(valid_lens, dtype=mx.int32)
+        return stacked, vl_mx
+
+    def encode_sequences(self, texts: list[str]) -> list[np.ndarray]:
+        """Encode texts into unpadded float32 NumPy arrays (used by Feature Cache & parity tests)."""
+        if not texts:
+            return []
+        mx = self._mx
+        all_ids = [self._encode_ids(t) for t in texts]
+        non_empty = [i for i, ids in enumerate(all_ids) if ids]
+        results: list[np.ndarray] = [
+            np.zeros((0, self.hidden_size), dtype=np.float32) for _ in texts
+        ]
+        for start in range(0, len(non_empty), self._micro_batch_size):
+            sub_indices = non_empty[start : start + self._micro_batch_size]
+            sub_ids = [all_ids[i] for i in sub_indices]
+            sub_max = max(len(ids) for ids in sub_ids)
+            padded = [ids + [self._pad_token_id] * (sub_max - len(ids)) for ids in sub_ids]
+            hidden_mx = self._model(mx.array(padded, dtype=mx.int32)).astype(mx.float32)
+            mx.eval(hidden_mx)
+            hidden_np = np.asarray(hidden_mx, dtype=np.float32)
+            for local_i, orig_i in enumerate(sub_indices):
+                vl = len(sub_ids[local_i])
+                results[orig_i] = np.ascontiguousarray(hidden_np[local_i, :vl, :], dtype=np.float32)
+        return results
+
+    def encode_sequence(self, text: str) -> np.ndarray:
+        if not text or not text.strip():
+            return np.zeros((0, self.hidden_size), dtype=np.float32)
+        return self.encode_sequences([text])[0]
+
+    def encode_batch(
+        self,
+        texts: list[str],
+        *,
+        alignment: int,
+        max_position_embeddings: int,
+        tail_priority: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        seqs = self.encode_sequences(texts)
+        return pad_hidden_batch(
+            seqs,
+            hidden_size=self.hidden_size,
+            alignment=alignment,
+            max_position_embeddings=max_position_embeddings,
+            tail_priority=tail_priority,
+        )
+
+
+class HuggingFaceBackbone:
+    """Lazy-imported frozen HuggingFace PyTorch backbone (NVIDIA CUDA / Linux / CPU)."""
+
+    def __init__(
+        self,
+        model_id: str,
+        *,
+        model_path: str | None = None,
+        max_tokens: int = 256,
+        truncation_strategy: Literal["head_tail", "head", "tail"] = "head_tail",
         device: str = "auto",
         micro_batch_size: int = 16,
     ) -> None:
@@ -208,6 +408,7 @@ class HuggingFaceBackbone:
         self._device = torch.device(resolved)
         self.backbone_id = model_id
         self.max_tokens = max_tokens
+        self.truncation_strategy = truncation_strategy
         self._micro_batch_size = max(1, int(micro_batch_size))
 
         source = model_path if model_path else model_id
@@ -218,6 +419,11 @@ class HuggingFaceBackbone:
         self._tokenizer = AutoTokenizer.from_pretrained(source, **load_kwargs)
         if self._tokenizer.pad_token is None and self._tokenizer.eos_token is not None:
             self._tokenizer.pad_token = self._tokenizer.eos_token
+        self._pad_token_id: int = int(
+            self._tokenizer.pad_token_id
+            if self._tokenizer.pad_token_id is not None
+            else (self._tokenizer.eos_token_id or 0)
+        )
 
         model_kwargs = dict(load_kwargs)
         if self._device.type in ("cuda", "mps"):
@@ -242,37 +448,35 @@ class HuggingFaceBackbone:
         self.hidden_size = int(hidden_size)
 
     def _encode_non_empty_batch(self, texts: list[str]) -> list[np.ndarray]:
-        """Run batched forward pass on non-empty texts and slice to true unpadded token lengths."""
+        """Run batched forward pass with head-tail truncation and unpadded slicing."""
+        torch = self._torch
         results: list[np.ndarray] = []
         for start in range(0, len(texts), self._micro_batch_size):
             chunk = texts[start : start + self._micro_batch_size]
-            encoded = self._tokenizer(
-                chunk,
-                return_tensors="pt",
-                padding=True,
-                truncation=True,
-                max_length=self.max_tokens,
-                add_special_tokens=False,
-            )
-            input_ids = encoded["input_ids"].to(self._device)
-            attention_mask = encoded.get("attention_mask")
-            if attention_mask is not None:
-                attention_mask_dev = attention_mask.to(self._device)
-                lengths = attention_mask.sum(dim=1).tolist()
-            else:
-                attention_mask_dev = None
-                lengths = [int(input_ids.shape[1])] * len(chunk)
-
-            if input_ids.shape[1] == 0:
+            token_lists = [
+                truncate_token_ids(
+                    list(self._tokenizer.encode(t, add_special_tokens=False)),
+                    self.max_tokens,
+                    strategy=self.truncation_strategy,
+                )
+                for t in chunk
+            ]
+            lengths = [len(ids) for ids in token_lists]
+            max_len = max(lengths)
+            if max_len == 0:
                 results.extend([np.zeros((0, self.hidden_size), dtype=np.float32) for _ in chunk])
                 continue
 
-            with self._torch.no_grad():
+            padded = [ids + [self._pad_token_id] * (max_len - len(ids)) for ids in token_lists]
+            attn_mask = [[1] * len(ids) + [0] * (max_len - len(ids)) for ids in token_lists]
+            input_ids = torch.tensor(padded, dtype=torch.long, device=self._device)
+            attention_mask_dev = torch.tensor(attn_mask, dtype=torch.long, device=self._device)
+
+            with torch.no_grad():
                 outputs = self._model(input_ids=input_ids, attention_mask=attention_mask_dev)
                 hidden_batch = outputs.last_hidden_state.detach().cpu().float().numpy()
 
-            for row_idx, length in enumerate(lengths):
-                valid_len = int(length)
+            for row_idx, valid_len in enumerate(lengths):
                 if valid_len <= 0:
                     results.append(np.zeros((0, self.hidden_size), dtype=np.float32))
                 else:
@@ -315,19 +519,67 @@ class HuggingFaceBackbone:
         )
 
 
-def build_backbone(cfg: BackboneConfig) -> BackboneProtocol:
-    """Instantiate a frozen backbone from `BackboneConfig`."""
+def _mlx_lm_available() -> bool:
+    try:
+        import mlx.core as mx
+        import mlx_lm  # noqa: F401
+
+        _ = mx.array([0.0], dtype=mx.float32)
+        mx.eval(_)
+        return True
+    except Exception:
+        return False
+
+
+def build_backbone(
+    cfg: BackboneConfig,
+    *,
+    preferred_backend: str = "auto",
+) -> BackboneProtocol:
+    """Instantiate a frozen backbone from `BackboneConfig`.
+
+    When ``cfg.kind == "auto"`` (or ``"mlx_native"``), selects ``MlxNativeBackbone`` on
+    Apple Silicon MLX runs and ``HuggingFaceBackbone`` on PyTorch/CUDA runs.
+    """
     if cfg.kind == "dummy":
         return DummyBackbone(
             backbone_id=cfg.backbone_id,
             hidden_size=cfg.hidden_size,
             max_tokens=cfg.max_tokens,
+            truncation_strategy=cfg.truncation_strategy,
+        )
+    if cfg.kind == "mlx_native":
+        return MlxNativeBackbone(
+            cfg.backbone_id,
+            model_path=cfg.model_path,
+            max_tokens=cfg.max_tokens,
+            truncation_strategy=cfg.truncation_strategy,
+            micro_batch_size=cfg.micro_batch_size,
+        )
+    if cfg.kind == "auto":
+        if preferred_backend in ("mlx", "auto") and _mlx_lm_available():
+            return MlxNativeBackbone(
+                cfg.backbone_id,
+                model_path=cfg.model_path,
+                max_tokens=cfg.max_tokens,
+                truncation_strategy=cfg.truncation_strategy,
+                micro_batch_size=cfg.micro_batch_size,
+            )
+        return HuggingFaceBackbone(
+            cfg.backbone_id,
+            model_path=cfg.model_path,
+            max_tokens=cfg.max_tokens,
+            truncation_strategy=cfg.truncation_strategy,
+            device=cfg.device,
+            micro_batch_size=cfg.micro_batch_size,
         )
     if cfg.kind == "huggingface":
         return HuggingFaceBackbone(
             cfg.backbone_id,
             model_path=cfg.model_path,
             max_tokens=cfg.max_tokens,
+            truncation_strategy=cfg.truncation_strategy,
             device=cfg.device,
+            micro_batch_size=cfg.micro_batch_size,
         )
     raise ValueError(f"Unsupported backbone kind: {cfg.kind!r}")
