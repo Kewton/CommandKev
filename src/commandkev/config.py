@@ -23,6 +23,7 @@ class BackboneConfig(BaseModel):
 
     kind: Literal["dummy", "huggingface"] = "dummy"
     backbone_id: str = "dummy-hash-64"
+    model_path: str | None = None
     hidden_size: int = 64
     max_tokens: int = 256
     device: str = "auto"

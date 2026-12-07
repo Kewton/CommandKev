@@ -106,7 +106,31 @@ class BackboneFeatureCache:
         max_position_embeddings: int,
         tail_priority: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
-        seqs = [self.get_sequence(t) for t in texts]
+        keys = [self._cache_key(t) for t in texts]
+        missing_texts: list[str] = []
+        missing_keys: list[str] = []
+        seen_missing: set[str] = set()
+        for text, key in zip(texts, keys, strict=True):
+            if key not in self._store and key not in seen_missing:
+                seen_missing.add(key)
+                missing_texts.append(text)
+                missing_keys.append(key)
+
+        if missing_texts:
+            batch_fn = getattr(self.backbone, "encode_sequences", None)
+            if callable(batch_fn):
+                computed = batch_fn(missing_texts)
+            else:
+                computed = [self.backbone.encode_sequence(t) for t in missing_texts]
+            for key, arr in zip(missing_keys, computed, strict=True):
+                self._store[key] = np.ascontiguousarray(arr, dtype=np.float32)
+            self.misses += len(missing_keys)
+            # Duplicate misses within the same batch count as hits after first materialization
+            self.hits += len(texts) - len(missing_keys)
+        else:
+            self.hits += len(texts)
+
+        seqs = [self._store[k] for k in keys]
         return pad_hidden_batch(
             seqs,
             hidden_size=self.backbone.hidden_size,

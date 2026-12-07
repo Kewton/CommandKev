@@ -175,14 +175,16 @@ class DummyBackbone:
 
 
 class HuggingFaceBackbone:
-    """Lazy-imported frozen HuggingFace AutoModel feature extractor (e.g. `Qwen/Qwen3-0.6B`)."""
+    """Lazy-imported frozen HuggingFace AutoModel feature extractor (e.g. `Qwen/Qwen3.5-4B-Base`)."""
 
     def __init__(
         self,
         model_id: str,
         *,
+        model_path: str | None = None,
         max_tokens: int = 256,
         device: str = "auto",
+        micro_batch_size: int = 16,
     ) -> None:
         try:
             import torch
@@ -194,41 +196,106 @@ class HuggingFaceBackbone:
             ) from exc
 
         self._torch: Any = torch
-        resolved = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+        if device == "auto":
+            if torch.cuda.is_available():
+                resolved = "cuda"
+            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                resolved = "mps"
+            else:
+                resolved = "cpu"
+        else:
+            resolved = device
         self._device = torch.device(resolved)
         self.backbone_id = model_id
         self.max_tokens = max_tokens
+        self._micro_batch_size = max(1, int(micro_batch_size))
 
-        self._tokenizer = AutoTokenizer.from_pretrained(model_id)
+        source = model_path if model_path else model_id
+        load_kwargs: dict[str, Any] = {}
+        if model_path:
+            load_kwargs["local_files_only"] = True
+
+        self._tokenizer = AutoTokenizer.from_pretrained(source, **load_kwargs)
         if self._tokenizer.pad_token is None and self._tokenizer.eos_token is not None:
             self._tokenizer.pad_token = self._tokenizer.eos_token
-        self._model = AutoModel.from_pretrained(model_id)
-        self._model.eval()
-        for param in self._model.parameters():
+
+        model_kwargs = dict(load_kwargs)
+        if self._device.type in ("cuda", "mps"):
+            model_kwargs["dtype"] = torch.bfloat16
+
+        raw_model = AutoModel.from_pretrained(source, **model_kwargs)
+        # Unwrap multimodal wrapper models (e.g., Qwen3_5Model) to their text encoder.
+        text_model = getattr(raw_model, "language_model", raw_model)
+        text_model.eval()
+        for param in text_model.parameters():
             param.requires_grad_(False)
-        self._model.to(self._device)
-        self.hidden_size = int(self._model.config.hidden_size)
+        text_model.to(self._device)
+        self._model = text_model
+
+        cfg = raw_model.config
+        hidden_size = getattr(cfg, "hidden_size", None)
+        if hidden_size is None:
+            text_cfg = getattr(cfg, "text_config", None)
+            hidden_size = getattr(text_cfg, "hidden_size", None)
+        if hidden_size is None:
+            raise ValueError(f"Could not determine hidden_size from config of {source!r}")
+        self.hidden_size = int(hidden_size)
+
+    def _encode_non_empty_batch(self, texts: list[str]) -> list[np.ndarray]:
+        """Run batched forward pass on non-empty texts and slice to true unpadded token lengths."""
+        results: list[np.ndarray] = []
+        for start in range(0, len(texts), self._micro_batch_size):
+            chunk = texts[start : start + self._micro_batch_size]
+            encoded = self._tokenizer(
+                chunk,
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+                max_length=self.max_tokens,
+                add_special_tokens=False,
+            )
+            input_ids = encoded["input_ids"].to(self._device)
+            attention_mask = encoded.get("attention_mask")
+            if attention_mask is not None:
+                attention_mask_dev = attention_mask.to(self._device)
+                lengths = attention_mask.sum(dim=1).tolist()
+            else:
+                attention_mask_dev = None
+                lengths = [int(input_ids.shape[1])] * len(chunk)
+
+            if input_ids.shape[1] == 0:
+                results.extend([np.zeros((0, self.hidden_size), dtype=np.float32) for _ in chunk])
+                continue
+
+            with self._torch.no_grad():
+                outputs = self._model(input_ids=input_ids, attention_mask=attention_mask_dev)
+                hidden_batch = outputs.last_hidden_state.detach().cpu().float().numpy()
+
+            for row_idx, length in enumerate(lengths):
+                valid_len = int(length)
+                if valid_len <= 0:
+                    results.append(np.zeros((0, self.hidden_size), dtype=np.float32))
+                else:
+                    results.append(
+                        np.ascontiguousarray(hidden_batch[row_idx, :valid_len, :], dtype=np.float32)
+                    )
+        return results
 
     def encode_sequence(self, text: str) -> np.ndarray:
         if not text or not text.strip():
             return np.zeros((0, self.hidden_size), dtype=np.float32)
-        encoded = self._tokenizer(
-            text,
-            return_tensors="pt",
-            truncation=True,
-            max_length=self.max_tokens,
-            add_special_tokens=False,
-        )
-        input_ids = encoded["input_ids"].to(self._device)
-        if input_ids.shape[1] == 0:
-            return np.zeros((0, self.hidden_size), dtype=np.float32)
-        attention_mask = encoded.get("attention_mask")
-        if attention_mask is not None:
-            attention_mask = attention_mask.to(self._device)
-        with self._torch.no_grad():
-            outputs = self._model(input_ids=input_ids, attention_mask=attention_mask)
-            hidden = outputs.last_hidden_state[0].detach().cpu().float().numpy()
-        return np.ascontiguousarray(hidden, dtype=np.float32)
+        return self._encode_non_empty_batch([text])[0]
+
+    def encode_sequences(self, texts: list[str]) -> list[np.ndarray]:
+        """Encode a list of texts into unpadded `(T_i, hidden_size)` arrays using batched inference."""
+        non_empty_indices = [i for i, t in enumerate(texts) if t and t.strip()]
+        seqs: list[np.ndarray] = [np.zeros((0, self.hidden_size), dtype=np.float32) for _ in texts]
+        if non_empty_indices:
+            non_empty_texts = [texts[i] for i in non_empty_indices]
+            encoded = self._encode_non_empty_batch(non_empty_texts)
+            for idx, arr in zip(non_empty_indices, encoded, strict=True):
+                seqs[idx] = arr
+        return seqs
 
     def encode_batch(
         self,
@@ -238,7 +305,7 @@ class HuggingFaceBackbone:
         max_position_embeddings: int,
         tail_priority: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
-        seqs = [self.encode_sequence(t) for t in texts]
+        seqs = self.encode_sequences(texts)
         return pad_hidden_batch(
             seqs,
             hidden_size=self.hidden_size,
@@ -259,6 +326,7 @@ def build_backbone(cfg: BackboneConfig) -> BackboneProtocol:
     if cfg.kind == "huggingface":
         return HuggingFaceBackbone(
             cfg.backbone_id,
+            model_path=cfg.model_path,
             max_tokens=cfg.max_tokens,
             device=cfg.device,
         )
