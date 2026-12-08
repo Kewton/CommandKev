@@ -166,6 +166,7 @@ class ServeConfig(BaseModel):
     backend: Literal["heuristic", "mlx", "torch", "auto"] = "heuristic"
     mode: Literal["active", "shadow"] = "active"
     timeout_ms: int = 300
+    max_concurrent_forwards: int = 2
     session_ttl_seconds: float = 1800.0
     max_sessions: int = 256
     max_failed_attempts: int = 32
@@ -180,7 +181,9 @@ class ServeConfig(BaseModel):
     backbone: BackboneConfig = Field(default_factory=BackboneConfig)
     adapter: AdapterConfig = Field(default_factory=AdapterConfig)
 
-    @field_validator("timeout_ms", "max_sessions", "max_failed_attempts", mode="before")
+    @field_validator(
+        "timeout_ms", "max_concurrent_forwards", "max_sessions", "max_failed_attempts", mode="before"
+    )
     @classmethod
     def _check_pos_ints(cls, value: Any, info: Any) -> int:
         return _validate_positive_int(value, str(info.field_name), minimum=1)

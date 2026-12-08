@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
+
+import numpy as np
 
 from .. import __version__
 from ..backends.heuristic import HeuristicBackend
@@ -90,7 +93,11 @@ class CommandKevEngine:
             backbone_id="heuristic-v1",
         )
         self.backend: SignalBackend = backend if backend is not None else self.fallback_backend
-        self._gpu_semaphore = gpu_semaphore
+        self._gpu_semaphore = (
+            gpu_semaphore
+            if gpu_semaphore is not None
+            else asyncio.Semaphore(self.config.max_concurrent_forwards)
+        )
         self._clock = clock
         self._sessions = SessionStore(
             max_sessions=self.config.max_sessions,
@@ -102,6 +109,18 @@ class CommandKevEngine:
         self._swap_lock = asyncio.Lock()
         # Single-worker executor serializes synchronous GPU/MLX calls safely.
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="commandkev-infer")
+        self._latencies_ms: deque[float] = deque(maxlen=4096)
+        self._metrics: dict[str, int] = {
+            "kev_requests": 0,
+            "kev_score_spans_requests": 0,
+            "kev_guard_requests": 0,
+            "kev_event_requests": 0,
+            "kev_fallbacks": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "guard_triggers": 0,
+        }
+        self._session_metrics: dict[str, dict[str, int]] = {}
 
     @property
     def sessions(self) -> SessionStore:
@@ -451,6 +470,16 @@ class CommandKevEngine:
             )
 
         selected_ids = [s.span_id for s in scored_spans if s.selected]
+        toks_in = sum(s.token_count for s in scored_spans)
+        toks_out = sum(s.token_count for s in scored_spans if s.selected)
+        self._record_telemetry(
+            kind="score_spans",
+            session_id=request.session_id,
+            latency_ms=elapsed_ms,
+            fallback_used=fallback_used,
+            tokens_in=toks_in,
+            tokens_out=toks_out,
+        )
         shadow_meta: ShadowMetadata | None = None
         if is_shadow:
             shadow_meta = ShadowMetadata(
@@ -559,6 +588,13 @@ class CommandKevEngine:
 
         is_shadow = self.config.mode == "shadow"
         elapsed_ms = (self._clock() - t0) * 1000.0
+        self._record_telemetry(
+            kind="guard",
+            session_id=request.session_id,
+            latency_ms=elapsed_ms,
+            fallback_used=fallback_used,
+            guard_triggered=would_block,
+        )
         shadow_meta: ShadowMetadata | None = None
         if is_shadow:
             shadow_meta = ShadowMetadata(
@@ -622,6 +658,12 @@ class CommandKevEngine:
                 )
             )
 
+        self._record_telemetry(
+            kind="event",
+            session_id=session_id,
+            latency_ms=0.0,
+            fallback_used=False,
+        )
         return SessionEventResponse(
             session_id=session_id,
             turn_count=rec.turn_count,
@@ -629,6 +671,68 @@ class CommandKevEngine:
             drift_score=drift,
             backend_used=backend_used,
         )
+
+    def _record_telemetry(
+        self,
+        *,
+        kind: str,
+        session_id: str | None,
+        latency_ms: float,
+        fallback_used: bool,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        guard_triggered: bool = False,
+    ) -> None:
+        self._metrics["kev_requests"] += 1
+        if kind == "score_spans":
+            self._metrics["kev_score_spans_requests"] += 1
+            self._latencies_ms.append(float(latency_ms))
+        elif kind == "guard":
+            self._metrics["kev_guard_requests"] += 1
+            self._latencies_ms.append(float(latency_ms))
+        elif kind == "event":
+            self._metrics["kev_event_requests"] += 1
+        if fallback_used:
+            self._metrics["kev_fallbacks"] += 1
+        self._metrics["tokens_in"] += int(tokens_in)
+        self._metrics["tokens_out"] += int(tokens_out)
+        if guard_triggered:
+            self._metrics["guard_triggers"] += 1
+
+        if session_id:
+            sm = self._session_metrics.setdefault(
+                session_id,
+                {
+                    "kev_requests": 0,
+                    "kev_fallbacks": 0,
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "guard_triggers": 0,
+                },
+            )
+            sm["kev_requests"] += 1
+            if fallback_used:
+                sm["kev_fallbacks"] += 1
+            sm["tokens_in"] += int(tokens_in)
+            sm["tokens_out"] += int(tokens_out)
+            if guard_triggered:
+                sm["guard_triggers"] += 1
+
+    def metrics(self) -> dict[str, Any]:
+        """Return live telemetry summary (latency percentiles, fallbacks, token savings, guard triggers)."""
+        lats = list(self._latencies_ms)
+        p50 = round(float(np.percentile(lats, 50)), 2) if lats else 0.0
+        p95 = round(float(np.percentile(lats, 95)), 2) if lats else 0.0
+        return {
+            **self._metrics,
+            "kev_latency_p50_ms": p50,
+            "kev_latency_p95_ms": p95,
+            "active_sessions": self._sessions.active_count,
+            "max_concurrent_forwards": self.config.max_concurrent_forwards,
+            "backend": self.backend.backend_name,
+            "mode": self.config.mode,
+            "sessions": dict(self._session_metrics),
+        }
 
     def delete_session(self, session_id: str) -> SessionDeleteResponse:
         """Delete a session immediately."""

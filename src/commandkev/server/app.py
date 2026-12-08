@@ -58,6 +58,10 @@ def create_kev_router(
     async def get_health() -> HealthResponse:
         return engine.health()
 
+    @router.get("/metrics")
+    async def get_metrics() -> dict[str, object]:
+        return engine.metrics()
+
     return router
 
 
