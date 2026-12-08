@@ -187,7 +187,7 @@ def _download_verified(
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
     hasher = hashlib.sha256()
-    req = urllib.request.Request(url, headers={"User-Agent": "CommandKev-AutoPull/0.1.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "CommandKev-AutoPull/0.2.0"})
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp.open("wb") as out:
             for chunk in iter(lambda: resp.read(65536), b""):

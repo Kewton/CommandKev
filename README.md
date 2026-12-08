@@ -3,13 +3,13 @@
 [![CI](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml/badge.svg)](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
-[![Release v0.1.2](https://img.shields.io/github/v/release/Kewton/CommandKev)](https://github.com/Kewton/CommandKev/releases)
+[![Release v0.2.0](https://img.shields.io/github/v/release/Kewton/CommandKev)](https://github.com/Kewton/CommandKev/releases)
 
 **Local-First, Stateful System-1 Signal Sidecar** for autonomous coding agents ([`CommandAgent`](https://github.com/Kewton/CommandAgent), [`CommandInfer`](https://github.com/Kewton/CommandInfer)).
 
 CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspired Hierarchical Adapter** (see [Background & Lineage](#background--lineage)) (`token -> mid -> top`) over a frozen 0.6B backbone, it scores tool outputs in a single forward pass—**reversibly compressing 128 KB-scale tool outputs in ~42 ms without degrading Prefix Cache hit rate (96.36%) or SWE-bench Verified solve rate (45.8%), while cutting parallel GPU compute time (-7.2%), prefill time (-10.5%), peak inference RSS (-14.5%), and worst-case tail latency (-24.6%)**.
 
-### Feature Status (`v0.1.2`)
+### Feature Status (`v0.2.0`)
 
 | Component | Status | Verified Behavior |
 | :--- | :---: | :--- |
@@ -58,7 +58,7 @@ uv run kev pull qwen3-0.6b
 
 ---
 
-## Verified E2E Benchmark (`v0.1.2` + Guard v2)
+## Verified E2E Benchmark (`v0.2.0`)
 
 Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B-A3B-oQ4e-mtp`, Apple M3 Ultra 256 GB, 4-parallel, 1800s cap, `max_iterations=40`, kernel-isolated Docker `--isolate-network`, official `swebench 5.0.2` Docker grading; see [`CommandInfer#18`](https://github.com/Kewton/CommandInfer/pull/18) and [`CommandAgent#1315`](https://github.com/Kewton/CommandAgent/pull/1315)):
 

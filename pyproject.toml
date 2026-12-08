@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "commandkev"
-version = "0.1.2"
+version = "0.2.0"
 description = "Local-first System-1 signal sidecar for coding agents: reversible ~42ms context compression without breaking Prefix Cache or SWE-bench accuracy."
 readme = "README.md"
 requires-python = ">=3.11"
