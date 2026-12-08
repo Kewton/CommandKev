@@ -182,7 +182,11 @@ class ServeConfig(BaseModel):
     adapter: AdapterConfig = Field(default_factory=AdapterConfig)
 
     @field_validator(
-        "timeout_ms", "max_concurrent_forwards", "max_sessions", "max_failed_attempts", mode="before"
+        "timeout_ms",
+        "max_concurrent_forwards",
+        "max_sessions",
+        "max_failed_attempts",
+        mode="before",
     )
     @classmethod
     def _check_pos_ints(cls, value: Any, info: Any) -> int:

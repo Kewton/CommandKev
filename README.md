@@ -88,13 +88,14 @@ uv run kev gui --model preset:commandkev-multilang-v0.1/qwen3-0.6b
 | Tab | What you can do |
 | :--- | :--- |
 | **Data** | List datasets (flat `kev extract` layout and `kev corpus build` layout with `repo_stratified_task_split` / `unseen_repo_split`), preview records, delete, and create datasets: synthetic traces, uploaded trace JSONL, or the public SWE corpus |
-| **Models** | Workspace models plus read-only presets (`artifacts/presets/`): heads, temperatures / recommended thresholds, loss curve, eval / calibration / bench results; run calibrate, eval (`val` or `test` split), bench; switch the serving model |
+| **Models** | Workspace models plus read-only presets (`artifacts/presets/`): heads, temperatures / recommended thresholds, loss curve, eval / calibration / bench results; run calibrate, eval (`val` or `test` split), bench; switch the serving model; **import weights trained elsewhere** (e.g. Google Colab) with SHA-256 pairing / shape / preset compatibility checks, and assign a training preset to enable local calibrate / eval / bench |
 | **Train** | Pick dataset + split + config preset (`configs/*.yaml`), override `epochs` / `backend` / `learning_rate` / `micro_batch_size` / `seed`, optionally chain calibrate → eval, and watch the loss curve live |
 | **Jobs** | Job queue with per-step status, executed `kev` commands, stdout / stderr tail, and cancel |
 | **Inference** | Hot-swap the serving model (`auto` / `mlx` / `torch`), Score Spans and Guard playgrounds, session events, copyable `curl` examples, and the endpoint list / Swagger UI link |
 
 How it works:
 
+- **Importing Colab weights**: see [Colab guide §5-3](docs/colab_training.md). Upload `model.safetensors` + `model.head_meta.json` (optionally `train_log.jsonl`, `eval.json`, `calibration.json`); files are staged under `models/.staging/` and only moved into `models/<name>/` after validation.
 - **Workspace** (`--workspace`, default `./workspace`, git-ignored): `datasets/<name>/`, `models/<name>/` (weights, `config.yaml` with the applied overrides, `train_log.jsonl`, `eval.json`, `calibration.json`, `bench.json`), `cache/` (Backbone Feature Cache shared across train → calibrate → eval), and `jobs/<id>/` (status, stdout / stderr logs, results). Datasets written by the CLI to `workspace/datasets/<name>` show up automatically.
 - **Jobs** run the regular `kev` CLI as subprocesses in their own process group and collect results via `--result-json`. Training / calibration / evaluation / bench run one at a time to avoid GPU contention; stopping the GUI terminates running jobs.
 - **Model switching** drops the current backend and releases accelerator caches *before* loading the new one (no double residency). While switching, the API keeps answering through the heuristic fallback (`fallback_reason: "switching"`). All sessions are reset because coarse states from another model are not compatible. Re-calibrating the serving model reloads it automatically.

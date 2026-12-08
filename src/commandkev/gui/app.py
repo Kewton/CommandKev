@@ -17,6 +17,7 @@ from .. import __version__
 from ..config import ServeConfig
 from ..core.engine import CommandKevEngine
 from ..server.app import create_kev_router
+from . import imports
 from . import registry as reg
 from .jobs import JobManager
 from .registry import ConflictError, NotFoundError, RegistryError, Workspace
@@ -75,6 +76,16 @@ class ModelEvalRequest(BaseModel):
 class BenchRequest(BaseModel):
     num_runs: int = 20
     num_spans: int = 16
+
+
+class ImportCommitRequest(BaseModel):
+    preset: str | None = None
+    source: str = "colab"
+    note: str = ""
+
+
+class AssignConfigRequest(BaseModel):
+    preset: str
 
 
 class ServingSwitchRequest(BaseModel):
@@ -265,7 +276,46 @@ def create_gui_router(
         )
         return job.as_dict()
 
+    # ---------------------------------------------------------------- imports
+
+    @router.get("/model-imports")
+    async def get_model_imports() -> list[dict[str, Any]]:
+        return imports.list_pending_imports(ws)
+
+    @router.get("/model-imports/{name}")
+    async def get_model_import(name: str) -> dict[str, Any]:
+        return imports.staging_status(ws, name)
+
+    @router.put("/model-imports/{name}/files/{filename}")
+    async def put_model_import_file(name: str, filename: str, request: Request) -> dict[str, Any]:
+        """Upload one file of an import as a raw body (no multipart dependency)."""
+        reg.validate_name(name, kind="model name")
+        if filename not in imports.IMPORT_FILES:
+            raise RegistryError(
+                f"Unsupported import file {filename!r}; allowed: {sorted(imports.IMPORT_FILES)}"
+            )
+        data = await _read_limited_body(request, max_upload_bytes)
+        return imports.stage_file(ws, name, filename, data)
+
+    @router.post("/model-imports/{name}/commit")
+    async def post_model_import_commit(name: str, body: ImportCommitRequest) -> dict[str, Any]:
+        info = imports.commit_import(
+            ws, name, preset=body.preset or None, source=body.source, note=body.note
+        )
+        info["serving"] = False
+        return info
+
+    @router.delete("/model-imports/{name}")
+    async def delete_model_import(name: str) -> dict[str, Any]:
+        return {"discarded": imports.discard_staging(ws, name)}
+
     # Action routes are declared before the catch-all `{model_id:path}` routes.
+    @router.post("/models/{model_id:path}/config")
+    async def post_model_config(model_id: str, body: AssignConfigRequest) -> dict[str, Any]:
+        info = imports.assign_config(ws, model_id, body.preset)
+        info["serving"] = info["id"] == service.serving_model_id
+        return info
+
     @router.post("/models/{model_id:path}/calibrate", status_code=202)
     async def post_calibrate(model_id: str, body: ModelEvalRequest) -> dict[str, Any]:
         job = service.start_model_eval(

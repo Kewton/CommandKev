@@ -226,7 +226,29 @@ uv run kev serve \
 > [!TIP]
 > ローカルの MLX 環境で HuggingFace Hub の代わりにローカル保存済みモデルディレクトリを参照したい場合は、設定 YAML で **`backbone.backbone_id` を学習時と完全一致させたまま**、`backbone.model_path` にローカルディレクトリを指定してください（例: `backbone_id: "Qwen/Qwen3-0.6B-Base"`, `model_path: "~/models/Qwen3-0.6B-Base"`）。`backbone_id` が異なると `WeightCompatibilityError` が発生します。
 
-### 5-3. クロスプラットフォーム数値パリティ確認
+### 5-3. ローカル GUI（`kev gui`）で使う
+
+持ち帰った重みは、ローカル GUI のモデルタブ「モデルを取り込む」からブラウザ操作だけで登録・検証・推論切替できます。
+
+```bash
+uv run kev gui --workspace workspace   # http://127.0.0.1:8081/ui/
+```
+
+1. **モデル** タブ →「モデルを取り込む（Colab 等で学習した重み）」で `model.safetensors` と `model.head_meta.json` を選択（任意で `$RUN_DIR/train_log.jsonl` と、`kev calibrate --result-json calibration.json` / `kev eval --result-json eval.json` で保存した結果ファイルも同梱すると、学習曲線・較正結果・評価指標がそのまま表示されます）
+2. **学習設定（プリセット）** に学習時と同じ YAML（例: `preset_qwen3_0.6b.yaml`）を選択。`head_meta` の `backbone_id` と一致するプリセットが「✓ backbone 一致」として先頭に表示されます
+3. **取り込む** を押すと、取り込み前に次を検証し、`workspace/models/<name>/` へ登録します
+   - `head_meta.json` のスキーマ・`schema_version`
+   - `model.safetensors` の SHA-256 と `weights_sha256` の一致（`best.safetensors` との取り違えはここでエラー）
+   - テンソルのキー・形状・有限性
+   - プリセット指定時は `backbone_id` / `backbone.hidden_size` / `adapter.*` の一致（不一致ならエラー）
+4. モデル詳細の **推論で使う** で MLX（または PyTorch）へ切り替え、推論タブの Score Spans / Guard で動作確認。プリセットを割り当てていれば、ローカルデータでの **較正 / 評価 / ベンチ** も GUI から実行できます
+
+> [!NOTE]
+> 取り込み時にプリセットを割り当てなかった場合も推論はできます。後からモデル詳細の「学習設定を割り当てる」でプリセットを指定すると、較正・評価・ベンチが有効になります。
+>
+> 代替として `uv run kev gui --presets-dir artifacts` で起動すると、`artifacts/from_colab/` が読み取り専用モデル `preset:from_colab` として表示されます（推論切替のみ、較正・評価・ベンチ不可）。
+
+### 5-4. クロスプラットフォーム数値パリティ確認
 
 ローカル Apple Silicon（MLX + PyTorch CPU 共存環境）で、持ち帰った重みの完全一致を確認できます。
 
