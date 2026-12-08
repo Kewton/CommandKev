@@ -72,8 +72,9 @@ kev --help
 ```
 
 > [!TIP]
-> `pyproject.toml` は PEP 639（`setuptools>=77`）を使用しているため、`pip install` に `--no-build-isolation` は付けず標準のビルド分離でインストールしてください（Colab 既定の古い `setuptools` で失敗するのを防ぎます）。
-> また、Colab の既定 `transformers` が古い場合は `pip install -U transformers` で Qwen3 / Qwen3.5 対応版へ更新してください。
+> - `pyproject.toml` は PEP 639（`setuptools>=77`）を使用しているため、`pip install` に `--no-build-isolation` は付けず標準のビルド分離でインストールしてください（Colab 既定の古い `setuptools` で失敗するのを防ぎます）。
+> - Colab の既定 `transformers` が古い場合は `pip install -U transformers` で Qwen3 / Qwen3.5 対応版へ更新してください。
+> - `pip install -e` 実行直後、`kev` CLI はサブプロセスとしてそのまま動作しますが、**同一の稼働中 IPython カーネルから直接 `import commandkev` する場合**は、起動済みカーネルが新規 `.pth` を読み込んでいないため `ModuleNotFoundError` になることがあります。その場合はランタイムを再起動するか、セル先頭で `import importlib, sys; sys.path.insert(0, "/content/CommandKev/src"); importlib.invalidate_caches()` を実行してください。
 
 ### 方法 B（ロックファイル厳密再現）: `uv sync --extra torch --extra train`
 
@@ -286,7 +287,8 @@ Google 公式の `colab-mcp` を MCP クライアント（Antigravity / Claude C
 
 ### 6-3. `colab-mcp` 運用上の注意点
 
-- **Chrome 接続必須**: ヘッドレス完全無人実行はできず、Google ログイン済みの Chrome ウィンドウが接続元として必要です。
+- **既定ブラウザを Google Chrome に設定（必須）**: ヘッドレス完全無人実行はできず、Google ログイン済みの Chrome ウィンドウが接続元として必要です。macOS の既定ブラウザが **Safari** のままだと Private Network Access (PNA) 制限でローカル WebSocket 接続がブロックされ `open_colab_browser_connection` がタイムアウトするため、事前に OS のデフォルトブラウザを Google Chrome へ変更してください。
+- **GPU ランタイムへの切替**: `colab-mcp` が新規オープンするスクラッチノートブックは既定で CPU ランタイムで起動するため、GPU 学習を行う前に Chrome 上の Colab メニュー（`ランタイム -> ランタイムのタイプを変更`）から **T4 / L4 / A100 GPU** を選択してください。
 - **スクラッチノートブック仕様**: `colab-mcp` が開く環境は一時的なスクラッチノートブックとして扱われるため、`/content` 配下のコード・データはセッション終了で消えます。重要なデータ・Feature Cache・重みは必ず Google Drive（`/content/drive/MyDrive/...`）へ書き出してください。
 - **Google Drive OAuth 承認**: `drive.mount()` の認可ダイアログは MCP エージェント単独では突破できないため、必ず初回のみユーザーがブラウザ上で承認してください。
 - **タイムアウト時の再接続**: 長時間学習やアイドルでランタイムが切れた場合は、Chrome 側で再接続 → `drive.mount()` 再実行 → 同じ `--feature-cache`（Drive 上の `.npz`）を指定して新しい `--out-dir` で再実行すれば、特徴抽出をやり直さずに復帰できます。
