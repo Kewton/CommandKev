@@ -62,12 +62,48 @@ uv run kev eval --weights /tmp/kev_ckpt/model.safetensors --config configs/train
 uv run kev bench --weights /tmp/kev_ckpt/model.safetensors --config configs/train_default.yaml --num-runs 20 --num-spans 16
 
 # 6. Serve `/v1/kev/*` standalone (or shadow mode for initial production validation)
+#    (or use `uv run kev gui` for the browser GUI + API; see "Local GUI" below)
 uv run kev serve --config configs/serve_default.yaml --weights /tmp/kev_ckpt/model.safetensors --mode shadow --port 8081
 
 # 7. Build and audit a multi-language corpus (Source A MIT/Apache-2.0 SWE traces + Source B non-destructive git replay)
 uv run kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
 uv run kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
 ```
+
+---
+
+## Local GUI (`kev gui`)
+
+A dependency-free browser GUI for managing datasets and models, running training jobs, and trying out inference. It serves the management UI **and** the `/v1/kev/*` API from one process, so the model you select in the GUI is exactly the one the API serves.
+
+Requires the `server` extra (plus `mlx` and/or `torch` for trained models), e.g. `uv sync --extra mlx --extra torch --extra server`.
+
+```bash
+uv run kev gui                                   # http://127.0.0.1:8081/ui/
+uv run kev gui --port 8090 --workspace ./workspace --mode shadow
+uv run kev gui --model my-model --backend auto   # serve a workspace model at startup
+uv run kev gui --model preset:commandkev-multilang-v0.1/qwen3-0.6b
+```
+
+| Tab | What you can do |
+| :--- | :--- |
+| **Data** | List datasets (flat `kev extract` layout and `kev corpus build` layout with `repo_stratified_task_split` / `unseen_repo_split`), preview records, delete, and create datasets: synthetic traces, uploaded trace JSONL, or the public SWE corpus |
+| **Models** | Workspace models plus read-only presets (`artifacts/presets/`): heads, temperatures / recommended thresholds, loss curve, eval / calibration / bench results; run calibrate, eval (`val` or `test` split), bench; switch the serving model |
+| **Train** | Pick dataset + split + config preset (`configs/*.yaml`), override `epochs` / `backend` / `learning_rate` / `micro_batch_size` / `seed`, optionally chain calibrate → eval, and watch the loss curve live |
+| **Jobs** | Job queue with per-step status, executed `kev` commands, stdout / stderr tail, and cancel |
+| **Inference** | Hot-swap the serving model (`auto` / `mlx` / `torch`), Score Spans and Guard playgrounds, session events, copyable `curl` examples, and the endpoint list / Swagger UI link |
+
+How it works:
+
+- **Workspace** (`--workspace`, default `./workspace`, git-ignored): `datasets/<name>/`, `models/<name>/` (weights, `config.yaml` with the applied overrides, `train_log.jsonl`, `eval.json`, `calibration.json`, `bench.json`), `cache/` (Backbone Feature Cache shared across train → calibrate → eval), and `jobs/<id>/` (status, stdout / stderr logs, results). Datasets written by the CLI to `workspace/datasets/<name>` show up automatically.
+- **Jobs** run the regular `kev` CLI as subprocesses in their own process group and collect results via `--result-json`. Training / calibration / evaluation / bench run one at a time to avoid GPU contention; stopping the GUI terminates running jobs.
+- **Model switching** drops the current backend and releases accelerator caches *before* loading the new one (no double residency). While switching, the API keeps answering through the heuristic fallback (`fallback_reason: "switching"`). All sessions are reset because coarse states from another model are not compatible. Re-calibrating the serving model reloads it automatically.
+
+Security notes:
+
+- The GUI has **no authentication**. It binds to `127.0.0.1` by default; mutating `/ui/api/*` requests are rejected unless the `Host` header is a loopback / bound address (extend with `--allow-host`) and any `Origin` matches it (CSRF / DNS-rebinding guard). Binding to a non-loopback address prints a warning.
+- Uploads and paths are confined to the workspace (plus read-only `configs/` and presets). `corpus build --replay-repo` (git replay with real test execution) is intentionally **CLI-only**.
+- The first run of a preset with a real backbone (e.g. Qwen) downloads the model from its upstream source; progress appears in the job log.
 
 ---
 
@@ -79,7 +115,9 @@ uv run kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tas
 | `POST /v1/kev/guard` | Evaluate `repeat_failure` and `scope_drift` probabilities against session failure ledger & allowed scope |
 | `POST /v1/kev/sessions/{session_id}/events` | Update session Coarse State and failure ledger |
 | `DELETE /v1/kev/sessions/{session_id}` | Evict a session immediately (TTL auto-GC also runs on access) |
-| `GET /v1/kev/health` | Return backend status, mode, loaded heads, active session count, and `backbone_id` |
+| `GET /v1/kev/health` | Return backend status, mode, loaded heads, active session count, `backbone_id`, and `switching` (true while the serving model is being hot-swapped) |
+
+When the serving backend is unavailable (timeout, error, or an in-progress model switch), responses fail open to the heuristic backend and report it via `fallback_used` / `fallback_reason` (`timeout`, `semaphore_timeout`, `backend_error:*`, `switching`).
 
 ---
 

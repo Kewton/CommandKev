@@ -184,3 +184,13 @@ def test_recalibrating_serving_model_triggers_reload(client: TestClient) -> None
     else:
         pytest.fail("serving model was not reloaded after re-calibration")
     assert s["model_id"] == "m1" and s["switch"]["status"] == "idle"
+
+
+def test_startup_model_is_loaded_in_background(workspace: Workspace) -> None:
+    app = create_gui_app(
+        workspace, allowed_hosts={"testserver"}, serving_model_id="m1", serving_backend="torch"
+    )
+    with TestClient(app) as c:
+        s = _wait_switch(c)
+        assert s["model_id"] == "m1" and s["backend"] == "torch"
+        assert s["switch"]["status"] == "idle"
