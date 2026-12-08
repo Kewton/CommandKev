@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -214,5 +215,29 @@ def test_static_ui_is_served(client: TestClient) -> None:
     assert js.status_code == 200 and "javascript" in js.headers["content-type"]
     assert "innerHTML" not in js.text  # all dynamic text goes through textContent / DOM nodes
     assert client.get("/ui/style.css").status_code == 200
+    i18n = client.get("/ui/i18n.js")
+    assert i18n.status_code == 200 and "javascript" in i18n.headers["content-type"]
+    assert 'id="lang"' in page.text
+    # Native blocking dialogs are replaced by the in-page confirmDialog()
+    assert re.search(r"(?<![\w.])confirm\(", js.text) is None
+    assert "alert(" not in js.text and "prompt(" not in js.text
     # API routes still take precedence over the static mount
     assert client.get("/ui/api/info").status_code == 200
+
+
+def test_every_ui_string_has_an_english_translation() -> None:
+    static = Path(__file__).resolve().parents[2] / "src" / "commandkev" / "gui" / "static"
+    app_js = (static / "app.js").read_text(encoding="utf-8")
+    i18n_js = (static / "i18n.js").read_text(encoding="utf-8")
+    keys = set(re.findall(r'^\s+"((?:[^"\\]|\\.)*)":', i18n_js, re.M))
+    used = set(re.findall(r'\bt\("((?:[^"\\]|\\.)*)"', app_js))
+    used |= {
+        lbl for lbl in re.findall(r'data-tab="\w+">([^<]+)<', (static / "index.html").read_text())
+    }
+    assert used, "no t() calls found"
+    assert sorted(used - keys) == []
+    # No Japanese literal may bypass t() (kvList keys are translated inside kvList).
+    jp = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+    for m in re.finditer(r'"(?:[^"\\\n]|\\.)*"', app_js):
+        if jp.search(m.group(0)):
+            assert app_js[m.start() - 2 : m.start()] == "t(", m.group(0)

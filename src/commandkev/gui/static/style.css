@@ -128,6 +128,47 @@ button.danger { color: var(--err); }
 button.danger:hover:not(:disabled) { border-color: var(--err); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 button.small { padding: 2px 8px; font-size: 12px; }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.file-field { display: flex; align-items: center; gap: 8px; position: relative; color: var(--text); }
+.file-field .button {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.file-field:hover .button { border-color: var(--accent); }
+
+button.danger-solid { background: var(--err); border-color: var(--err); color: #fff; }
+
+#lang { padding: 3px 6px; font-size: 12px; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+  z-index: 200;
+}
+.modal {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+  padding: 18px 20px;
+  width: min(480px, calc(100vw - 40px));
+}
+.modal-message { margin: 0 0 16px; white-space: pre-line; line-height: 1.5; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .badge {
   display: inline-block;

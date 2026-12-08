@@ -85,6 +85,29 @@ uv run kev gui --model my-model --backend auto   # serve a workspace model at st
 uv run kev gui --model preset:commandkev-multilang-v0.1/qwen3-0.6b
 ```
 
+<details open>
+<summary><b>Data</b> — create a synthetic dataset and preview span / guard records</summary>
+
+![Data tab](docs/assets/gui-1-data.gif)
+
+</details>
+
+<details>
+<summary><b>Train</b> — train → calibrate → eval as one job, with a live loss curve and metrics</summary>
+
+![Train tab](docs/assets/gui-2-train.gif)
+
+</details>
+
+<details>
+<summary><b>Inference</b> — hot-swap to the Qwen3-0.6B preset on MLX, try Score Spans, copy curl / endpoints</summary>
+
+![Inference tab](docs/assets/gui-3-inference.gif)
+
+</details>
+
+The UI is available in English and Japanese (switch in the top-right corner; the default follows the browser language).
+
 | Tab | What you can do |
 | :--- | :--- |
 | **Data** | List datasets (flat `kev extract` layout and `kev corpus build` layout with `repo_stratified_task_split` / `unseen_repo_split`), preview records, delete, and create datasets: synthetic traces, uploaded trace JSONL, or the public SWE corpus |
