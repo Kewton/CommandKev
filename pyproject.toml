@@ -34,6 +34,12 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Libraries",
 ]
+dependencies = [
+    "numpy>=1.26",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "safetensors>=0.4.3",
+]
 
 [project.urls]
 Homepage = "https://github.com/Kewton/CommandKev"
@@ -41,12 +47,6 @@ Repository = "https://github.com/Kewton/CommandKev"
 Issues = "https://github.com/Kewton/CommandKev/issues"
 Releases = "https://github.com/Kewton/CommandKev/releases"
 Changelog = "https://github.com/Kewton/CommandKev/blob/main/CHANGELOG.md"
-dependencies = [
-    "numpy>=1.26",
-    "pydantic>=2.7",
-    "pyyaml>=6.0",
-    "safetensors>=0.4.3",
-]
 
 [project.optional-dependencies]
 mlx = [
