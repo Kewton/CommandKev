@@ -11,6 +11,8 @@ CommandKev（`/v1/kev/*`）を任意の AI コーディングエージェント�
 
 CommandInfer へ組み込む場合は [CommandInfer 統合ガイド](commandinfer_integration.md) も参照してください。
 
+GUI の使い方（データ作成・学習・推論の確認）は [GUI チュートリアル](tutorial/gui.ja.md) を参照してください。
+
 ---
 
 ## 1. 何が得られるか

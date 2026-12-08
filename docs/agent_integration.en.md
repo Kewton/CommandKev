@@ -11,6 +11,8 @@ How to plug CommandKev (`/v1/kev/*`) into any AI coding agent. Any agent that ca
 
 For CommandInfer, see also the [CommandInfer integration guide](commandinfer_integration.md) (Japanese).
 
+For the GUI (creating data, training, trying inference), see the [GUI tutorial](tutorial/gui.en.md).
+
 ---
 
 ## 1. What you get

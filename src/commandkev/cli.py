@@ -297,7 +297,12 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     from .gui.app import DEFAULT_ALLOWED_HOSTS, create_gui_app
     from .gui.registry import Workspace
     from .gui.serving import serve_config_for_model
-    from .presets import PresetNotFoundError, ensure_preset, lookup_preset
+    from .presets import (
+        PresetNotFoundError,
+        default_presets_cache_dir,
+        ensure_preset,
+        lookup_preset,
+    )
 
     cfg = _load_serve_cfg(args.config)
     updates: dict[str, Any] = {"backend": "heuristic", "weights_path": None}
@@ -306,6 +311,11 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     cfg = cfg.model_copy(update=updates)
 
     presets_dir = _default_dir(args.presets_dir, "artifacts/presets")
+    if presets_dir is None:
+        # Fall back to the `kev pull` / Auto-Pull cache so pulled presets show up in the GUI.
+        cache_dir = default_presets_cache_dir()
+        if cache_dir.is_dir():
+            presets_dir = str(cache_dir)
     model_id = args.model
     if model_id and model_id.startswith("preset:") and args.presets_dir is None:
         try:
@@ -654,7 +664,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_gui.add_argument(
         "--presets-dir",
         default=None,
-        help="Read-only pretrained model presets dir (default ./artifacts/presets if present)",
+        help=(
+            "Read-only pretrained model presets dir (default ./artifacts/presets if present, "
+            "else the `kev pull` cache ~/.cache/commandkev/presets)"
+        ),
     )
     p_gui.add_argument(
         "--model",

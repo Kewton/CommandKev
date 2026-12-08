@@ -228,7 +228,7 @@ uv run kev serve \
 
 ### 5-3. ローカル GUI（`kev gui`）で使う
 
-持ち帰った重みは、ローカル GUI のモデルタブ「モデルを取り込む」からブラウザ操作だけで登録・検証・推論切替できます。
+持ち帰った重みは、ローカル GUI のモデルタブ「モデルを取り込む」からブラウザ操作だけで登録・検証・推論切替できます。画面付きの手順は [GUI チュートリアル §6](tutorial/gui.ja.md#6-colab-で学習したモデルを取り込む)（[English](tutorial/gui.en.md#6-import-a-model-trained-on-colab)）を参照してください。
 
 ```bash
 uv run kev gui --workspace workspace   # http://127.0.0.1:8081/ui/

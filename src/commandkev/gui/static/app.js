@@ -1026,7 +1026,7 @@ const InferenceView = {
     this.sessForm = h("form", { onsubmit: (e) => this.runEvent(e) },
       h("div", { class: "row" },
         h("label", {}, "session_id", h("input", { name: "session_id", value: "sess-1", required: true })),
-        h("label", {}, "event_type", h("select", { name: "event_type" }, ["intent", "observation", "action", "failure"].map((t) => h("option", {}, t)))),
+        h("label", {}, "event_type", h("select", { name: "event_type" }, ["failure", "edit", "bash_ok", "read_only", "intent", "observation", "action"].map((t) => h("option", {}, t)))),
       ),
       h("label", {}, "text", h("input", { name: "text", value: "pytest tests/test_calc.py", required: true })),
       h("div", { class: "row" },

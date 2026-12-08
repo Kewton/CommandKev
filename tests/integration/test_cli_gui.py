@@ -48,6 +48,29 @@ def test_build_gui_app_defaults_and_urls(tmp_path: Path) -> None:
         assert r.status_code == 400
 
 
+def test_gui_discovers_pulled_presets_in_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --presets-dir and ./artifacts/presets, `kev pull`'s cache dir is used."""
+    monkeypatch.chdir(tmp_path)  # no ./artifacts/presets here
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "cache"))
+    args = build_parser().parse_args(["gui", "--workspace", str(tmp_path / "ws")])
+    _app, info = _build_gui_app(args)
+    assert info["presets_dir"] is None  # cache absent -> nothing to show
+
+    (tmp_path / "cache" / "presets").mkdir(parents=True)
+    _app, info = _build_gui_app(args)
+    assert info["presets_dir"] == str((tmp_path / "cache" / "presets").resolve())
+
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    args = build_parser().parse_args(
+        ["gui", "--workspace", str(tmp_path / "ws"), "--presets-dir", str(explicit)]
+    )
+    _app, info = _build_gui_app(args)
+    assert info["presets_dir"] == str(explicit.resolve())
+
+
 def test_build_gui_app_rejects_unknown_model_before_binding(tmp_path: Path) -> None:
     with pytest.raises(NotFoundError):
         _build_gui_app(_args(tmp_path, "--model", "missing"))
