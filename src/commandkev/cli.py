@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -65,6 +66,24 @@ def _build_serving_backend(cfg: ServeConfig) -> Any:
     for alias, head_path in cfg.extra_head_paths.items():
         backend.load_weights(head_path, mount_head_name=alias)
     return backend
+
+
+def _load_eval_split(data_dir: Path, split: str) -> tuple[list[Any], list[Any]]:
+    """Load `span_<split>.jsonl` / `guard_<split>.jsonl` (missing files yield empty lists)."""
+    span_path = data_dir / f"span_{split}.jsonl"
+    guard_path = data_dir / f"guard_{split}.jsonl"
+    span = load_span_examples_jsonl(span_path) if span_path.is_file() else []
+    guard = load_guard_examples_jsonl(guard_path) if guard_path.is_file() else []
+    return span, guard
+
+
+def _write_result_json(path: str | Path, summary: dict[str, Any]) -> None:
+    """Atomically write the command summary JSON to `path`."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.tmp")
+    tmp.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, target)
 
 
 def _cmd_extract(args: argparse.Namespace) -> dict[str, Any]:
@@ -172,17 +191,7 @@ def _cmd_train(args: argparse.Namespace) -> dict[str, Any]:
 
 def _cmd_calibrate(args: argparse.Namespace) -> dict[str, Any]:
     cfg = _load_train_cfg(args.config)
-    data_dir = Path(args.data_dir)
-    span_val = (
-        load_span_examples_jsonl(data_dir / "span_val.jsonl")
-        if (data_dir / "span_val.jsonl").is_file()
-        else []
-    )
-    guard_val = (
-        load_guard_examples_jsonl(data_dir / "guard_val.jsonl")
-        if (data_dir / "guard_val.jsonl").is_file()
-        else []
-    )
+    span_val, guard_val = _load_eval_split(Path(args.data_dir), args.eval_split)
     report = calibrate_weights(
         args.weights,
         cfg,
@@ -194,22 +203,13 @@ def _cmd_calibrate(args: argparse.Namespace) -> dict[str, Any]:
     )
     summary = report.as_dict()
     summary["command"] = "calibrate"
+    summary["eval_split"] = args.eval_split
     return summary
 
 
 def _cmd_eval(args: argparse.Namespace) -> dict[str, Any]:
     cfg = _load_train_cfg(args.config)
-    data_dir = Path(args.data_dir)
-    span_val = (
-        load_span_examples_jsonl(data_dir / "span_val.jsonl")
-        if (data_dir / "span_val.jsonl").is_file()
-        else []
-    )
-    guard_val = (
-        load_guard_examples_jsonl(data_dir / "guard_val.jsonl")
-        if (data_dir / "guard_val.jsonl").is_file()
-        else []
-    )
+    span_val, guard_val = _load_eval_split(Path(args.data_dir), args.eval_split)
     report = evaluate_weights(
         args.weights,
         cfg,
@@ -221,6 +221,7 @@ def _cmd_eval(args: argparse.Namespace) -> dict[str, Any]:
     )
     summary = report.as_dict()
     summary["command"] = "eval"
+    summary["eval_split"] = args.eval_split
     return summary
 
 
@@ -383,7 +384,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
-    p_ext = sub.add_parser("extract", help="Extract supervised examples from agent traces + diff")
+    # Shared option: machine-readable result file (stdout JSON output is kept unchanged).
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--result-json",
+        default=None,
+        help="Optional path to also write the command summary JSON (atomic write)",
+    )
+    split_opt = argparse.ArgumentParser(add_help=False)
+    split_opt.add_argument(
+        "--eval-split",
+        choices=["val", "test"],
+        default="val",
+        help="Which split to load from --data-dir (span_<split>.jsonl / guard_<split>.jsonl)",
+    )
+
+    p_ext = sub.add_parser(
+        "extract", parents=[common], help="Extract supervised examples from agent traces + diff"
+    )
     p_ext.add_argument("--traces", default=None, help="Input AgentTraceRecord JSONL path")
     p_ext.add_argument(
         "--synthetic", type=int, default=24, help="Synthetic task count when --traces is omitted"
@@ -404,7 +422,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ext.add_argument("--seed", type=int, default=42)
 
-    p_tr = sub.add_parser("train", help="Train PHOTON adapter + signal heads")
+    p_tr = sub.add_parser("train", parents=[common], help="Train PHOTON adapter + signal heads")
     p_tr.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_tr.add_argument("--data-dir", required=True, help="Directory with extracted train/val JSONL")
     p_tr.add_argument("--out-dir", required=True, help="Output directory for weights & logs")
@@ -416,7 +434,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional .npz disk path to load/save Backbone Feature Cache (e.g. on Google Drive)",
     )
 
-    p_cal = sub.add_parser("calibrate", help="Optimize Temperature Scaling on validation set")
+    p_cal = sub.add_parser(
+        "calibrate",
+        parents=[common, split_opt],
+        help="Optimize Temperature Scaling on validation set",
+    )
     p_cal.add_argument("--weights", required=True, help="Path to model.safetensors")
     p_cal.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_cal.add_argument("--data-dir", required=True, help="Directory with val JSONL")
@@ -428,7 +450,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional .npz disk path to load/save Backbone Feature Cache",
     )
 
-    p_ev = sub.add_parser("eval", help="Evaluate Recall@Budget, Guard FPR, ECE, and latency")
+    p_ev = sub.add_parser(
+        "eval",
+        parents=[common, split_opt],
+        help="Evaluate Recall@Budget, Guard FPR, ECE, and latency",
+    )
     p_ev.add_argument("--weights", required=True, help="Path to model.safetensors")
     p_ev.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_ev.add_argument("--data-dir", required=True, help="Directory with val JSONL")
@@ -440,7 +466,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional .npz disk path to load/save Backbone Feature Cache",
     )
 
-    p_srv = sub.add_parser("serve", help="Run standalone FastAPI server exposing /v1/kev/*")
+    p_srv = sub.add_parser(
+        "serve", parents=[common], help="Run standalone FastAPI server exposing /v1/kev/*"
+    )
     p_srv.add_argument("--config", default=None, help="YAML ServeConfig path")
     p_srv.add_argument("--weights", default=None, help="Optional model.safetensors path")
     p_srv.add_argument("--backend", choices=["heuristic", "mlx", "torch", "auto"], default=None)
@@ -448,7 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8081)
 
-    p_bn = sub.add_parser("bench", help="Benchmark p50/p95 inference latency")
+    p_bn = sub.add_parser("bench", parents=[common], help="Benchmark p50/p95 inference latency")
     p_bn.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_bn.add_argument("--weights", default=None, help="Optional model.safetensors path")
     p_bn.add_argument("--backend", choices=["auto", "mlx", "torch", "heuristic"], default="auto")
@@ -458,7 +486,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_corp = sub.add_parser("corpus", help="Build and audit multi-language training corpora")
     corp_sub = p_corp.add_subparsers(dest="corpus_action", required=True)
 
-    p_cb = corp_sub.add_parser("build", help="Merge/collect Source A & Source B and write splits")
+    p_cb = corp_sub.add_parser(
+        "build", parents=[common], help="Merge/collect Source A & Source B and write splits"
+    )
     p_cb.add_argument(
         "--out-dir", required=True, help="Output directory for merged corpus & splits"
     )
@@ -483,7 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cb.add_argument("--seed", type=int, default=42)
 
     p_cs = corp_sub.add_parser(
-        "stats", help="Audit quality gates & contamination of a built corpus"
+        "stats", parents=[common], help="Audit quality gates & contamination of a built corpus"
     )
     p_cs.add_argument(
         "--corpus-dir", required=True, help="Directory containing all_span.jsonl/all_guard.jsonl"
@@ -506,6 +536,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "corpus": _cmd_corpus,
     }
     summary = handlers[args.subcommand](args)
+    if getattr(args, "result_json", None):
+        _write_result_json(args.result_json, summary)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 
