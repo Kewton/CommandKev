@@ -337,6 +337,22 @@ class ShadowMetadata(BaseModel):
     backend: str = ""
 
 
+class GuardAdvisory(BaseModel):
+    """Non-blocking post-tool advisory returned for APC-safe Soft Nudge injection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    trigger: Literal["none", "semantic_error_repeat", "exploration_stagnation"] = "none"
+    reason: str | None = None
+    consecutive_same_error: int = 0
+    last_error_cosine_sim: float = 0.0
+    last_error_hybrid_sim: float = 0.0
+    read_only_streak: int = 0
+    cold_read_streak: int = 0
+    edit_count: int = 0
+    recommended_nudge: str | None = None
+
+
 class ScoreSpansRequest(BaseModel):
     """Request body for `POST /v1/kev/score_spans`."""
 
@@ -350,6 +366,9 @@ class ScoreSpansRequest(BaseModel):
     token_budget: int = 500
     head_names: list[str] | None = None
     update_session: bool = False
+    tool_name: str = ""
+    is_error: bool = False
+    target_files: list[str] = Field(default_factory=list)
 
     @field_validator("token_budget", mode="before")
     @classmethod
@@ -371,6 +390,7 @@ class ScoreSpansResponse(BaseModel):
     selected_span_ids: list[str]
     spans: list[ScoredSpan]
     shadow: ShadowMetadata | None = None
+    advisory: GuardAdvisory | None = None
 
 
 class FailedAttempt(BaseModel):
@@ -432,11 +452,22 @@ class SessionEventRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    event_type: Literal["observation", "action", "failure", "intent"]
-    text: str
+    event_type: Literal[
+        "observation",
+        "action",
+        "failure",
+        "intent",
+        "edit",
+        "bash_ok",
+        "read_only",
+    ]
+    text: str = ""
     error_type: str = ""
     error_message: str = ""
     target_files: list[str] = Field(default_factory=list)
+    tool_name: str = ""
+    is_error: bool = False
+    max_span_score: float | None = None
 
 
 class SessionEventResponse(BaseModel):
@@ -449,6 +480,7 @@ class SessionEventResponse(BaseModel):
     failed_attempt_count: int
     drift_score: float
     backend_used: str
+    advisory: GuardAdvisory | None = None
 
 
 class SessionDeleteResponse(BaseModel):
