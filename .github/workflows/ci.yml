@@ -26,9 +26,9 @@ jobs:
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
 
-      - name: Install dependencies (PyTorch CPU + server + dev)
+      - name: Install dependencies (PyTorch CPU + train + server + dev)
         run: |
-          uv sync --python ${{ matrix.python-version }} --extra torch --extra server --extra dev
+          uv sync --python ${{ matrix.python-version }} --extra torch --extra train --extra server --extra dev
 
       - name: Lint (ruff check)
         run: uv run ruff check src tests
