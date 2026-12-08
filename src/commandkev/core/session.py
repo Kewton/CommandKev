@@ -191,6 +191,12 @@ class SessionStore:
         self.cleanup_expired()
         return self._sessions.pop(session_id, None) is not None
 
+    def clear(self) -> int:
+        """Drop every session (e.g. after swapping to a model with a different latent space)."""
+        n = len(self._sessions)
+        self._sessions.clear()
+        return n
+
     @property
     def active_count(self) -> int:
         self.cleanup_expired()
