@@ -233,6 +233,7 @@ function renderStatus() {
   replace(
     el,
     store.serving ? badge(`推論: ${store.serving.model_id ?? "heuristic"}`, "info") : null,
+    store.serving?.switching ? [" ", badge("切替中", "warn")] : null,
     " ",
     active.length ? badge(`実行中ジョブ ${active.length}`, "warn") : null,
     " ",
@@ -502,7 +503,11 @@ const ModelsView = {
     replace(this.detail, h("section", { class: "panel" },
       h("h2", {}, `モデル: ${m.name}`, m.serving ? badge("推論中", "info") : null, busy ? badge("ジョブ実行中", "warn") : null,
         h("span", { class: "actions" },
-          h("button", { disabled: true, title: "Phase 3 で対応予定" }, "推論で使う"),
+          h("button", {
+            disabled: m.serving || !m.has_weights || store.serving?.switching,
+            title: m.serving ? "既に推論中です" : "",
+            onclick: async () => { if (await switchServing(m.id)) location.hash = "#inference"; },
+          }, "推論で使う"),
           h("button", { class: "danger", disabled: m.read_only || m.serving || busy, title: m.serving ? "推論中のモデルは削除できません" : m.read_only ? "プリセットは読み取り専用です" : "", onclick: () => this.remove(id) }, "削除"),
         )),
       m.read_only ? h("p", { class: "note" }, "同梱プリセット（読み取り専用）です。較正・評価・削除はできません。") : null,
@@ -742,28 +747,290 @@ const JobsView = {
 };
 
 // ---------------------------------------------------------------------------
-// Inference view (Phase 3 adds model switching & playground)
+// Inference view: serving-model switching, playground, endpoints
 // ---------------------------------------------------------------------------
 
+function shellQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+function curlFor(method, url, body) {
+  const parts = [`curl -sS -X ${method} ${shellQuote(url)}`];
+  if (body !== undefined) {
+    parts.push(`-H 'content-type: application/json'`, `-d ${shellQuote(JSON.stringify(body))}`);
+  }
+  return parts.join(" \\\n  ");
+}
+
+async function kev(method, path, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.body = JSON.stringify(body);
+    opts.headers["content-type"] = "application/json";
+  }
+  const t0 = performance.now();
+  const res = await fetch(path, opts);
+  const rtt = performance.now() - t0;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`${res.status}: ${JSON.stringify(data.detail ?? data)}`);
+  return { data, rtt };
+}
+
+function csv(v) {
+  return (v || "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+function probBar(p, kind = "info") {
+  const pct = Math.max(0, Math.min(1, Number(p) || 0)) * 100;
+  return h("div", { style: "display:flex;align-items:center;gap:6px;min-width:140px" },
+    h("div", { style: "flex:1;height:6px;background:var(--code-bg);border-radius:3px;overflow:hidden" },
+      h("div", { style: `width:${pct.toFixed(1)}%;height:100%;background:var(--${kind === "err" ? "err" : kind === "ok" ? "ok" : "accent"})` })),
+    h("code", {}, fmtNum(Number(p))));
+}
+
+function responseMeta(data, rtt) {
+  return h("div", { class: "row", style: "align-items:center;margin:8px 0" },
+    badge(`backend: ${data.backend_used}`, "info"),
+    data.fallback_used ? badge(`Fail-Open: ${data.fallback_reason ?? "fallback"}`, "warn") : badge("no fallback", "ok"),
+    badge(`mode: ${data.mode}`, data.mode === "shadow" ? "warn" : ""),
+    h("span", { class: "note" }, `engine ${fmtNum(data.latency_ms)} ms / round-trip ${fmtNum(rtt)} ms`),
+  );
+}
+
+async function switchServing(modelId, backend = "auto") {
+  const label = modelId ?? "heuristic";
+  if (!confirm(`推論モデルを「${label}」に切り替えますか？\n切替中のリクエストはヒューリスティックで応答し、全セッションはリセットされます。`)) return false;
+  const res = await guarded(() => api("POST", "/serving", { model_id: modelId, backend }), `「${label}」への切り替えを開始しました`);
+  if (res) await refresh();
+  return Boolean(res);
+}
+
+const SAMPLE_LOG = [
+  "============================= test session starts ==============================",
+  "collected 3 items",
+  "",
+  "tests/test_calc.py::test_add PASSED                                        [ 33%]",
+  "tests/test_calc.py::test_divide FAILED                                     [ 66%]",
+  "tests/test_util.py::test_fmt PASSED                                        [100%]",
+  "",
+  "=================================== FAILURES ===================================",
+  "________________________________ test_divide _________________________________",
+  "Traceback (most recent call last):",
+  '  File "src/calc.py", line 12, in divide_values',
+  "    return a / b",
+  "ZeroDivisionError: division by zero",
+  "=========================== short test summary info ============================",
+  "FAILED tests/test_calc.py::test_divide - ZeroDivisionError: division by zero",
+].join("\n");
+
 const InferenceView = {
-  mount(root) {
-    this.body = h("div");
-    replace(root, this.body);
+  mount(root, params) {
+    this.statusBox = h("div");
+    this.modelSel = h("select");
+    this.backendSel = h("select", {}, ["auto", "mlx", "torch"].map((b) => h("option", {}, b)));
+    this.preselect = params.get("model");
+    this.endpointsBox = h("div");
+
+    // --- Score Spans form
+    this.spanOut = h("div");
+    this.spanCurl = h("pre", {}, "実行すると curl 例を表示します");
+    this.spanForm = h("form", { onsubmit: (e) => this.runSpans(e) },
+      h("label", {}, "intent（タスクの意図）", h("input", { name: "intent", value: "Fix ZeroDivisionError in src/calc.py divide_values" })),
+      h("label", {}, "raw_text（テストログ / grep 出力を貼り付け）", h("textarea", { name: "raw_text", rows: 10 }, SAMPLE_LOG)),
+      h("div", { class: "row" },
+        h("label", {}, "source_type", h("select", { name: "source_type" }, ["test_log", "grep_output", "generic"].map((t) => h("option", {}, t)))),
+        h("label", {}, "token_budget", h("input", { name: "token_budget", type: "number", min: 1, value: 120 })),
+        h("label", {}, "session_id（任意）", h("input", { name: "session_id", placeholder: "sess-1" })),
+        h("label", { class: "inline" }, h("input", { type: "checkbox", name: "update_session" }), "セッション更新"),
+      ),
+      h("div", {}, h("button", { class: "primary", type: "submit" }, "score_spans を実行")),
+    );
+
+    // --- Guard form
+    this.guardOut = h("div");
+    this.guardCurl = h("pre", {}, "実行すると curl 例を表示します");
+    this.guardForm = h("form", { onsubmit: (e) => this.runGuard(e) },
+      h("label", {}, "proposed_action（これから実行する操作）", h("input", { name: "proposed_action", value: "pytest tests/test_calc.py" })),
+      h("div", { class: "row" },
+        h("label", {}, "target_files（カンマ区切り）", h("input", { name: "target_files", value: "src/calc.py" })),
+        h("label", {}, "allowed_scope（カンマ区切り）", h("input", { name: "allowed_scope", value: "src/calc.py, tests/test_calc.py" })),
+      ),
+      h("label", {}, "failed_attempts（1 行 1 件: action | error_type | error_message）",
+        h("textarea", { name: "failed", rows: 3 }, "pytest tests/test_calc.py | ZeroDivisionError | division by zero")),
+      h("div", { class: "row" },
+        h("label", {}, "session_id（任意）", h("input", { name: "session_id", placeholder: "sess-1" })),
+        h("label", {}, "head_name", h("input", { name: "head_name", value: "guard" })),
+      ),
+      h("div", {}, h("button", { class: "primary", type: "submit" }, "guard を実行")),
+    );
+
+    // --- Session tools
+    this.sessOut = h("pre", {}, "");
+    this.sessForm = h("form", { onsubmit: (e) => this.runEvent(e) },
+      h("div", { class: "row" },
+        h("label", {}, "session_id", h("input", { name: "session_id", value: "sess-1", required: true })),
+        h("label", {}, "event_type", h("select", { name: "event_type" }, ["intent", "observation", "action", "failure"].map((t) => h("option", {}, t)))),
+      ),
+      h("label", {}, "text", h("input", { name: "text", value: "pytest tests/test_calc.py", required: true })),
+      h("div", { class: "row" },
+        h("label", {}, "error_type（failure 時）", h("input", { name: "error_type" })),
+        h("label", {}, "target_files（カンマ区切り）", h("input", { name: "target_files" })),
+      ),
+      h("div", { class: "row" },
+        h("button", { type: "submit" }, "イベント送信"),
+        h("button", { type: "button", class: "danger", onclick: () => this.deleteSession() }, "セッション削除"),
+      ),
+    );
+
+    replace(root,
+      h("section", { class: "panel" },
+        h("h2", {}, "推論モデル"),
+        this.statusBox,
+        h("div", { class: "row", style: "margin-top:10px" },
+          h("label", {}, "モデル", this.modelSel),
+          h("label", { style: "flex:0 1 120px" }, "backend", this.backendSel),
+          h("button", { class: "primary", onclick: () => switchServing(this.modelSel.value || null, this.backendSel.value) }, "切り替え"),
+        ),
+        h("p", { class: "note" }, "切替中は Fail-Open（ヒューリスティック）で応答し続けます。旧モデルを解放してから新モデルを読み込むため、メモリを二重に確保しません。切替時に全セッションはリセットされます。"),
+      ),
+      h("div", { class: "grid2" },
+        h("section", { class: "panel" }, h("h2", {}, "動作確認: Score Spans"), this.spanForm, this.spanOut, h("h3", {}, "curl"), this.spanCurl),
+        h("section", { class: "panel" }, h("h2", {}, "動作確認: Guard"), this.guardForm, this.guardOut, h("h3", {}, "curl"), this.guardCurl,
+          h("h3", {}, "セッション"), this.sessForm, h("div", { style: "margin-top:8px" }, this.sessOut)),
+      ),
+      h("section", { class: "panel" }, h("h2", {}, "API エンドポイント"), this.endpointsBox),
+    );
+    this.renderedModels = null;
   },
+
   refresh() {
     const s = store.serving;
     if (!s) return;
-    replace(this.body,
-      h("section", { class: "panel" },
-        h("h2", {}, "提供中の推論 API"),
-        s.training_active ? h("p", { class: "warnbox" }, "学習系ジョブが実行中です。同一マシンでの推論は GPU を奪い合うため遅くなる可能性があります。") : null,
-        kvList({ モデル: s.model_id ?? "(heuristic)", backend: s.backend, mode: s.mode, timeout_ms: s.timeout_ms, backbone_id: s.health?.backbone_id, loaded_heads: s.health?.loaded_heads }),
-        h("h3", {}, "エンドポイント"),
-        h("table", {}, h("tbody", {}, s.endpoints.map((e) => h("tr", {}, h("td", {}, badge(e.method, "info")), h("td", {}, h("code", {}, e.url)), h("td", { class: "note" }, e.description))))),
-        h("p", {}, h("a", { href: s.docs_url, target: "_blank", rel: "noopener" }, "API ドキュメント (Swagger UI) を開く")),
-        h("p", { class: "note" }, "モデルの切り替えと動作確認（Score Spans / Guard プレイグラウンド）は Phase 3 で追加予定です。"),
-      ),
+    const sw = s.switch || {};
+    replace(this.statusBox,
+      s.training_active ? h("p", { class: "warnbox" }, "学習系ジョブが実行中です。同一マシンでの推論は GPU を奪い合うため遅くなる可能性があります。") : null,
+      s.switching ? h("p", { class: "warnbox" }, `「${sw.target ?? "heuristic"}」に切り替え中です（${fmtDuration(sw.started_at)}）。この間の推論はヒューリスティックで応答します。`) : null,
+      sw.status === "error" ? h("p", { class: "warnbox", style: "color:var(--err);background:var(--err-weak)" }, `切り替えに失敗しました（${sw.target}）: ${sw.error}`) : null,
+      kvList({
+        モデル: s.model_id ?? "(heuristic)", backend: s.backend, mode: s.mode, timeout_ms: s.timeout_ms,
+        backbone_id: s.health?.backbone_id, loaded_heads: (s.health?.loaded_heads || []).join(", "),
+        active_sessions: s.health?.active_sessions, 最終切替: fmtTime(sw.finished_at),
+      }),
     );
+
+    // Model selector (rebuild only when the list changes, to keep the user's selection)
+    const candidates = store.models.filter((m) => m.has_weights);
+    const key = candidates.map((m) => m.id).join("|") + `#${s.model_id}`;
+    if (key !== this.renderedModels) {
+      this.renderedModels = key;
+      const want = this.preselect || this.modelSel.value || s.model_id || "";
+      this.preselect = null;
+      replace(this.modelSel,
+        h("option", { value: "", selected: !want }, "(heuristic — 学習済みモデルなし)"),
+        candidates.map((m) => h("option", { value: m.id, selected: m.id === want },
+          `${m.name}${m.read_only ? " [preset]" : ""}  —  ${m.backbone_id ?? "?"}${m.id === s.model_id ? "  (推論中)" : ""}`)));
+    }
+
+    replace(this.endpointsBox,
+      h("table", {}, h("tbody", {}, s.endpoints.map((e) => h("tr", {},
+        h("td", {}, badge(e.method, "info")), h("td", {}, h("code", {}, e.url)), h("td", { class: "note" }, e.description))))),
+      h("p", {}, h("a", { href: s.docs_url, target: "_blank", rel: "noopener" }, "API ドキュメント (Swagger UI) を開く"), "  ",
+        h("a", { href: `${s.base_url}/openapi.json`, target: "_blank", rel: "noopener" }, "openapi.json")),
+      h("h3", {}, "ヘルスチェック"),
+      h("pre", {}, curlFor("GET", `${s.base_url}/v1/kev/health`)),
+    );
+  },
+
+  baseUrl() {
+    return store.serving?.base_url ?? location.origin;
+  },
+
+  async runSpans(e) {
+    e.preventDefault();
+    const f = new FormData(this.spanForm);
+    const body = {
+      intent: f.get("intent"), raw_text: f.get("raw_text"), source_type: f.get("source_type"),
+      token_budget: Number(f.get("token_budget")), update_session: f.get("update_session") === "on",
+    };
+    if (f.get("session_id")) body.session_id = f.get("session_id");
+    this.spanCurl.textContent = curlFor("POST", `${this.baseUrl()}/v1/kev/score_spans`, body);
+    try {
+      const { data, rtt } = await kev("POST", "/v1/kev/score_spans", body);
+      const spans = [...data.spans].sort((a, b) => b.ranking_score - a.ranking_score);
+      const used = data.spans.filter((sp) => sp.selected).reduce((acc, sp) => acc + (sp.token_count || 0), 0);
+      replace(this.spanOut,
+        responseMeta(data, rtt),
+        h("p", { class: "note" }, `選択 ${data.selected_span_ids.length}/${data.spans.length} スパン、${used}/${body.token_budget} トークン`),
+        h("table", {}, h("thead", {}, h("tr", {}, ["", "span", "calibrated_prob", "ranking", "tokens", "text"].map((t) => h("th", {}, t)))),
+          h("tbody", {}, spans.map((sp) => h("tr", { style: sp.selected ? "" : "opacity:0.5" },
+            h("td", {}, sp.protected ? badge("保護", "err") : null, " ", sp.selected ? badge("選択", "ok") : badge("除外", "")),
+            h("td", {}, h("code", {}, sp.span_id)),
+            h("td", {}, probBar(sp.calibrated_prob, sp.protected ? "err" : "info")),
+            h("td", { class: "num" }, fmtNum(sp.ranking_score)),
+            h("td", { class: "num" }, sp.token_count),
+            h("td", {}, h("pre", { style: "max-height:120px;margin:0" }, sp.text)),
+          )))),
+      );
+    } catch (err) {
+      replace(this.spanOut, h("p", { class: "warnbox" }, err.message));
+    }
+  },
+
+  async runGuard(e) {
+    e.preventDefault();
+    const f = new FormData(this.guardForm);
+    const failed = (f.get("failed") || "").split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+      const [action, error_type = "", error_message = ""] = line.split("|").map((x) => x.trim());
+      return { action, error_type, error_message };
+    });
+    const body = {
+      proposed_action: f.get("proposed_action"), target_files: csv(f.get("target_files")),
+      allowed_scope: csv(f.get("allowed_scope")), failed_attempts: failed, head_name: f.get("head_name") || "guard",
+    };
+    if (f.get("session_id")) body.session_id = f.get("session_id");
+    this.guardCurl.textContent = curlFor("POST", `${this.baseUrl()}/v1/kev/guard`, body);
+    try {
+      const { data, rtt } = await kev("POST", "/v1/kev/guard", body);
+      const sig = data.signal;
+      replace(this.guardOut,
+        responseMeta(data, rtt),
+        h("div", { class: "row", style: "align-items:center" },
+          data.blocked ? badge("BLOCK", "err") : badge("ALLOW", "ok"),
+          (data.reasons || []).map((r) => badge(r, "err")),
+          data.shadow ? badge(`shadow would_block=${data.shadow.would_block}`, "warn") : null),
+        h("table", {}, h("tbody", {},
+          h("tr", {}, h("td", {}, "repeat_failure"), h("td", {}, probBar(sig.repeat_failure_prob, sig.repeat_failure_triggered ? "err" : "ok")),
+            h("td", {}, sig.repeat_failure_triggered ? badge("閾値超過", "err") : badge("OK", "ok"))),
+          h("tr", {}, h("td", {}, "scope_drift"), h("td", {}, probBar(sig.scope_drift_prob, sig.scope_drift_triggered ? "err" : "ok")),
+            h("td", {}, sig.scope_drift_triggered ? badge("閾値超過", "err") : badge("OK", "ok"))),
+        )),
+      );
+    } catch (err) {
+      replace(this.guardOut, h("p", { class: "warnbox" }, err.message));
+    }
+  },
+
+  async runEvent(e) {
+    e.preventDefault();
+    const f = new FormData(this.sessForm);
+    const sid = encodeURIComponent(f.get("session_id"));
+    const body = { event_type: f.get("event_type"), text: f.get("text"), error_type: f.get("error_type") || "", target_files: csv(f.get("target_files")) };
+    try {
+      const { data } = await kev("POST", `/v1/kev/sessions/${sid}/events`, body);
+      this.sessOut.textContent = `${JSON.stringify(data, null, 2)}\n\n${curlFor("POST", `${this.baseUrl()}/v1/kev/sessions/${sid}/events`, body)}`;
+    } catch (err) {
+      this.sessOut.textContent = err.message;
+    }
+  },
+
+  async deleteSession() {
+    const sid = encodeURIComponent(new FormData(this.sessForm).get("session_id"));
+    try {
+      const { data } = await kev("DELETE", `/v1/kev/sessions/${sid}`);
+      this.sessOut.textContent = `${JSON.stringify(data, null, 2)}\n\n${curlFor("DELETE", `${this.baseUrl()}/v1/kev/sessions/${sid}`)}`;
+    } catch (err) {
+      this.sessOut.textContent = err.message;
+    }
   },
 };
 
@@ -806,7 +1073,7 @@ async function main() {
   setInterval(() => {
     if (document.hidden) return;
     // Poll quickly while jobs run; otherwise keep the jobs/serving status reasonably fresh.
-    if (activeJobs().length || current === JobsView || current === InferenceView) refresh();
+    if (activeJobs().length || store.serving?.switching || current === JobsView || current === InferenceView) refresh();
   }, POLL_MS);
 }
 

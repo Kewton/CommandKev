@@ -41,6 +41,8 @@ class GuiService:
         self._lock = threading.RLock()
         self._serving_model_id: str | None = None
         self._model_updated_listeners: list[ModelUpdatedListener] = []
+        # Extra delete guard hook (e.g. the target of an in-flight serving switch).
+        self.protected_model_ids: Callable[[], set[str]] = lambda: set()
 
     # ------------------------------------------------------------------ serving state
 
@@ -474,7 +476,7 @@ class GuiService:
         )
 
     def delete_model(self, model_id: str) -> None:
-        if model_id == self.serving_model_id:
+        if model_id == self.serving_model_id or model_id in self.protected_model_ids():
             raise ConflictError(
                 f"Model '{model_id}' is currently serving; switch to another model first"
             )

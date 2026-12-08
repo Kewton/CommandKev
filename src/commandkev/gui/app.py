@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,6 +21,7 @@ from . import registry as reg
 from .jobs import JobManager
 from .registry import ConflictError, NotFoundError, RegistryError, Workspace
 from .service import GuiService
+from .serving import ServingManager
 
 DEFAULT_ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 MUTATING_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -73,6 +75,11 @@ class ModelEvalRequest(BaseModel):
 class BenchRequest(BaseModel):
     num_runs: int = 20
     num_spans: int = 16
+
+
+class ServingSwitchRequest(BaseModel):
+    model_id: str | None = None  # None -> heuristic backend
+    backend: Literal["auto", "mlx", "torch"] = "auto"
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +143,7 @@ def create_gui_router(
     service: GuiService,
     *,
     engine: CommandKevEngine,
+    serving: ServingManager,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
 ) -> APIRouter:
     """Create the `/ui/api/*` management router."""
@@ -338,7 +346,14 @@ def create_gui_router(
             "endpoints": service.endpoints(base_url),
             "docs_url": f"{base_url.rstrip('/')}/docs",
             "training_active": service.jobs.has_active_exclusive(),
+            "switching": engine.switching or serving.busy,
+            "switch": serving.state.as_dict(),
         }
+
+    @router.post("/serving", status_code=202)
+    async def post_serving(body: ServingSwitchRequest) -> dict[str, Any]:
+        """Start a background hot-swap of the serving model (`model_id: null` -> heuristic)."""
+        return {"switch": serving.request_switch(body.model_id, backend=body.backend)}
 
     return router
 
@@ -375,12 +390,16 @@ def create_gui_app(
     resolved_engine = engine if engine is not None else CommandKevEngine(config=config)
     jobs = job_manager if job_manager is not None else JobManager(workspace.jobs_dir)
     service = GuiService(workspace, jobs)
-    service.set_serving_model_id(serving_model_id)
+    serving = ServingManager(workspace, resolved_engine, service)
+    service.protected_model_ids = lambda: serving.protected_model_ids
     hosts = frozenset(allowed_hosts) if allowed_hosts is not None else DEFAULT_ALLOWED_HOSTS
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        if resolved_engine.backend.backend_name != "heuristic":
+        serving.bind_loop(asyncio.get_running_loop())
+        if serving_model_id is not None:
+            serving.request_switch(serving_model_id)  # load in the background
+        elif resolved_engine.backend.backend_name != "heuristic":
             await resolved_engine.warmup()
         try:
             yield
@@ -393,6 +412,7 @@ def create_gui_app(
     app = FastAPI(title="CommandKev GUI", version=__version__, lifespan=_lifespan)
     app.state.kev_engine = resolved_engine
     app.state.gui_service = service
+    app.state.serving_manager = serving
     _install_error_handlers(app)
 
     @app.middleware("http")
@@ -408,7 +428,9 @@ def create_gui_app(
 
     app.include_router(create_kev_router(resolved_engine))
     app.include_router(
-        create_gui_router(service, engine=resolved_engine, max_upload_bytes=max_upload_bytes)
+        create_gui_router(
+            service, engine=resolved_engine, serving=serving, max_upload_bytes=max_upload_bytes
+        )
     )
 
     if (STATIC_DIR / "index.html").is_file():

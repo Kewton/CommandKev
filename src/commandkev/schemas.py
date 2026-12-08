@@ -472,6 +472,7 @@ class HealthResponse(BaseModel):
     loaded_heads: list[str]
     active_sessions: int
     backbone_id: str
+    switching: bool = False
 
 
 # ---------------------------------------------------------------------------

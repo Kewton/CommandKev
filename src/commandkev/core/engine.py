@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from .. import __version__
 from ..backends.heuristic import HeuristicBackend
@@ -45,6 +45,33 @@ _logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
+def _release_accelerator_memory() -> None:
+    """Best-effort GC + accelerator cache release after dropping a backend."""
+    import gc
+    import sys
+
+    gc.collect()
+    mx = sys.modules.get("mlx.core")
+    if mx is not None:
+        clear = getattr(mx, "clear_cache", None) or getattr(
+            getattr(mx, "metal", None), "clear_cache", None
+        )
+        if callable(clear):
+            try:
+                clear()
+            except Exception:  # pragma: no cover - platform dependent
+                _logger.debug("mlx clear_cache failed", exc_info=True)
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        for dev in ("cuda", "mps"):
+            mod = getattr(torch, dev, None)
+            try:
+                if mod is not None and mod.is_available():
+                    mod.empty_cache()
+            except Exception:  # pragma: no cover - platform dependent
+                _logger.debug("torch.%s.empty_cache failed", dev, exc_info=True)
+
+
 class CommandKevEngine:
     """Async-safe System-1 signal engine wrapping a trainable or heuristic backend."""
 
@@ -71,6 +98,8 @@ class CommandKevEngine:
             max_failed_attempts=self.config.max_failed_attempts,
             clock=clock,
         )
+        self._switching = False
+        self._swap_lock = asyncio.Lock()
         # Single-worker executor serializes synchronous GPU/MLX calls safely.
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="commandkev-infer")
 
@@ -88,18 +117,21 @@ class CommandKevEngine:
 
     def _warmup_sync(self) -> None:
         """Pre-compile backend GPU/Metal kernels on the inference executor thread."""
-        if self.backend.backend_name == "heuristic":
+        self._warmup_backend(self.backend)
+
+    def _warmup_backend(self, backend: SignalBackend) -> None:
+        if backend.backend_name == "heuristic":
             return
         warmup_spans = [
             SpanItem(span_id="warm-0", text="Traceback File src/app.py line 10 ValueError"),
             SpanItem(span_id="warm-1", text="PASSED tests/test_app.py::test_ok in 0.01s"),
         ]
         try:
-            self.backend.score_spans(
+            backend.score_spans(
                 intent="Fix ValueError in src/app.py",
                 spans=warmup_spans,
             )
-            self.backend.score_guard(
+            backend.score_guard(
                 proposed_action="pytest tests/test_app.py",
                 failed_history="pytest tests/test_app.py ValueError",
             )
@@ -172,6 +204,78 @@ class CommandKevEngine:
                 type(exc).__name__,
             )
             return None, f"backend_error:{type(exc).__name__}"
+
+    async def _call_backend(
+        self, fn: Callable[[SignalBackend], _T]
+    ) -> tuple[_T, str, bool, str | None]:
+        """Run `fn` on the serving backend with Fail-Open.
+
+        Returns `(result, backend_used, fallback_used, fallback_reason)`. While a backend swap is
+        in progress, requests are answered by the heuristic fallback immediately (reason
+        `switching`) instead of waiting for `timeout_ms` behind the loading executor.
+        """
+        fallback = self.fallback_backend
+        if self._switching:
+            return fn(fallback), fallback.backend_name, True, "switching"
+        backend = self.backend
+        if backend.backend_name == "heuristic":
+            return fn(backend), backend.backend_name, False, None
+        result, reason = await self._run_with_guard(lambda: fn(backend))
+        if result is None:
+            return fn(fallback), fallback.backend_name, True, reason
+        return result, backend.backend_name, False, None
+
+    @property
+    def switching(self) -> bool:
+        """True while `swap_backend()` is releasing / loading / warming up a backend."""
+        return self._switching
+
+    async def swap_backend(
+        self,
+        loader: Callable[[], SignalBackend | None],
+        *,
+        reset_sessions: bool = True,
+        config_updates: dict[str, Any] | None = None,
+    ) -> SignalBackend:
+        """Hot-swap the serving backend without holding two models in memory.
+
+        1. Mark the engine as switching (requests fail open to the heuristic immediately).
+        2. Drop the old backend and release accelerator caches.
+        3. Build + warm up the new backend via `loader()` on the inference executor thread
+           (`None` means "serve with the heuristic backend").
+        4. Install it and clear the switching flag.
+
+        Sessions are reset because coarse states from a different model live in an incompatible
+        latent space. If loading fails, the engine stays on the heuristic backend and re-raises.
+        """
+        async with self._swap_lock:
+            self._switching = True
+            self.backend = self.fallback_backend  # drop the only engine reference to the old one
+            if reset_sessions:
+                self._sessions.clear()
+            loop = asyncio.get_running_loop()
+            try:
+                new_backend = await loop.run_in_executor(
+                    self._executor, self._release_and_load, loader
+                )
+                self.backend = new_backend if new_backend is not None else self.fallback_backend
+                if config_updates:
+                    self.config = self.config.model_copy(update=config_updates)
+                return self.backend
+            except BaseException:
+                self.backend = self.fallback_backend
+                raise
+            finally:
+                if reset_sessions:
+                    self._sessions.clear()
+                self._switching = False
+
+    def _release_and_load(self, loader: Callable[[], SignalBackend | None]) -> SignalBackend | None:
+        _release_accelerator_memory()
+        backend = loader()
+        if backend is not None:
+            self._warmup_backend(backend)
+        return backend
 
     def _prepare_spans(self, request: ScoreSpansRequest) -> list[SpanItem]:
         spans = list(request.spans)
@@ -294,38 +398,15 @@ class CommandKevEngine:
             else None
         )
 
-        fallback_used = False
-        fallback_reason: str | None = None
-        backend_used = self.backend.backend_name
-
-        if self.backend.backend_name == "heuristic":
-            backend_result: ScoreSpansBackendResult = self.backend.score_spans(
+        backend_result: ScoreSpansBackendResult
+        backend_result, backend_used, fallback_used, fallback_reason = await self._call_backend(
+            lambda b: b.score_spans(
                 intent=request.intent,
                 spans=spans,
                 session_state=session_state,
                 head_names=request.head_names,
             )
-        else:
-            guarded_result, reason = await self._run_with_guard(
-                lambda: self.backend.score_spans(
-                    intent=request.intent,
-                    spans=spans,
-                    session_state=session_state,
-                    head_names=request.head_names,
-                )
-            )
-            if guarded_result is None:
-                fallback_used = True
-                fallback_reason = reason
-                backend_used = self.fallback_backend.backend_name
-                backend_result = self.fallback_backend.score_spans(
-                    intent=request.intent,
-                    spans=spans,
-                    session_state=session_state,
-                    head_names=request.head_names,
-                )
-            else:
-                backend_result = guarded_result
+        )
 
         if request.update_session and session_rec is not None:
             if backend_result.intent_coarse is not None:
@@ -434,12 +515,9 @@ class CommandKevEngine:
             failed_history_lines.append(" | ".join(parts))
         failed_history = "\n".join(failed_history_lines)
 
-        fallback_used = False
-        fallback_reason: str | None = None
-        backend_used = self.backend.backend_name
-
-        if self.backend.backend_name == "heuristic":
-            guard_res: GuardBackendResult = self.backend.score_guard(
+        guard_res: GuardBackendResult
+        guard_res, backend_used, fallback_used, fallback_reason = await self._call_backend(
+            lambda b: b.score_guard(
                 proposed_action=request.proposed_action,
                 failed_history=failed_history,
                 session_state=session_state,
@@ -448,37 +526,11 @@ class CommandKevEngine:
                 failed_attempts=combined_failures,
                 head_name=request.head_name,
             )
-        else:
-            guarded_res, reason = await self._run_with_guard(
-                lambda: self.backend.score_guard(
-                    proposed_action=request.proposed_action,
-                    failed_history=failed_history,
-                    session_state=session_state,
-                    target_files=request.target_files,
-                    allowed_scope=request.allowed_scope,
-                    failed_attempts=combined_failures,
-                    head_name=request.head_name,
-                )
-            )
-            if guarded_res is None:
-                fallback_used = True
-                fallback_reason = reason
-                backend_used = self.fallback_backend.backend_name
-                guard_res = self.fallback_backend.score_guard(
-                    proposed_action=request.proposed_action,
-                    failed_history=failed_history,
-                    session_state=session_state,
-                    target_files=request.target_files,
-                    allowed_scope=request.allowed_scope,
-                    failed_attempts=combined_failures,
-                    head_name=request.head_name,
-                )
-            else:
-                guard_res = guarded_res
+        )
 
         eff_repeat_th = self.config.repeat_failure_threshold
         eff_drift_th = self.config.scope_drift_threshold
-        head_specs = getattr(self.backend, "head_specs", None)
+        head_specs = getattr(self.backend, "head_specs", None) if not fallback_used else None
         if (
             not fallback_used
             and isinstance(head_specs, dict)
@@ -550,19 +602,10 @@ class CommandKevEngine:
     ) -> SessionEventResponse:
         """Update session coarse state and failure ledger with an incoming agent event."""
         rec = self._sessions.get_or_create(session_id)
-        backend_used = self.backend.backend_name
-
-        if self.backend.backend_name == "heuristic":
-            enc: EncodedTextResult = self.backend.encode_texts([request.text])
-        else:
-            guarded_enc, _reason = await self._run_with_guard(
-                lambda: self.backend.encode_texts([request.text])
-            )
-            if guarded_enc is None:
-                backend_used = self.fallback_backend.backend_name
-                enc = self.fallback_backend.encode_texts([request.text])
-            else:
-                enc = guarded_enc
+        enc: EncodedTextResult
+        enc, backend_used, _fallback_used, _reason = await self._call_backend(
+            lambda b: b.encode_texts([request.text])
+        )
 
         drift = 0.0
         if enc.coarse_vecs.shape[0] > 0:
@@ -602,4 +645,5 @@ class CommandKevEngine:
             loaded_heads=self.backend.loaded_heads,
             active_sessions=self._sessions.active_count,
             backbone_id=self.backend.backbone_id,
+            switching=self._switching,
         )
