@@ -385,6 +385,7 @@ def create_gui_app(
     allowed_hosts: Iterable[str] | None = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     serving_model_id: str | None = None,
+    serving_backend: Literal["auto", "mlx", "torch"] = "auto",
 ) -> FastAPI:
     """Create the GUI app serving `/ui/api/*`, `/v1/kev/*`, and (if present) `/ui/` static files."""
     resolved_engine = engine if engine is not None else CommandKevEngine(config=config)
@@ -398,7 +399,7 @@ def create_gui_app(
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         serving.bind_loop(asyncio.get_running_loop())
         if serving_model_id is not None:
-            serving.request_switch(serving_model_id)  # load in the background
+            serving.request_switch(serving_model_id, backend=serving_backend)  # background load
         elif resolved_engine.backend.backend_name != "heuristic":
             await resolved_engine.warmup()
         try:

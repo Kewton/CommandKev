@@ -1,4 +1,4 @@
-"""CommandKev CLI (`kev extract`, `train`, `calibrate`, `eval`, `serve`, `bench`)."""
+"""CommandKev CLI (`kev extract`, `train`, `calibrate`, `eval`, `serve`, `gui`, `bench`, `corpus`)."""
 
 from __future__ import annotations
 
@@ -248,6 +248,92 @@ def _cmd_serve(args: argparse.Namespace) -> dict[str, Any]:
     return {"command": "serve", "host": args.host, "port": args.port}
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _default_dir(explicit: str | None, fallback: str) -> str | None:
+    """Use an explicit directory, else `fallback` relative to CWD when it exists."""
+    if explicit:
+        return explicit
+    return fallback if Path(fallback).is_dir() else None
+
+
+def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
+    """Build the GUI FastAPI app from CLI args (separated from uvicorn for testability)."""
+    from .gui.app import DEFAULT_ALLOWED_HOSTS, create_gui_app
+    from .gui.registry import Workspace
+    from .gui.serving import serve_config_for_model
+
+    cfg = _load_serve_cfg(args.config)
+    updates: dict[str, Any] = {"backend": "heuristic", "weights_path": None}
+    if args.mode:
+        updates["mode"] = args.mode
+    cfg = cfg.model_copy(update=updates)
+
+    workspace = Workspace.create(
+        args.workspace,
+        configs_dir=_default_dir(args.configs_dir, "configs"),
+        presets_dir=_default_dir(args.presets_dir, "artifacts/presets"),
+    )
+    if args.model:
+        # Fail fast on an unknown / incomplete model before binding the port.
+        serve_config_for_model(workspace, args.model, cfg, backend=args.backend)
+
+    allowed_hosts = set(DEFAULT_ALLOWED_HOSTS) | set(args.allow_host or [])
+    if args.host not in ("0.0.0.0", "::"):
+        allowed_hosts.add(args.host)
+    app = create_gui_app(
+        workspace,
+        config=cfg,
+        allowed_hosts=allowed_hosts,
+        max_upload_bytes=int(args.max_upload_mb * 1024 * 1024),
+        serving_model_id=args.model,
+        serving_backend=args.backend,
+    )
+    host_for_url = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    if ":" in host_for_url:
+        host_for_url = f"[{host_for_url}]"
+    base = f"http://{host_for_url}:{args.port}"
+    info = {
+        "command": "gui",
+        "host": args.host,
+        "port": args.port,
+        "workspace": str(workspace.root),
+        "configs_dir": str(workspace.configs_dir) if workspace.configs_dir else None,
+        "presets_dir": str(workspace.presets_dir) if workspace.presets_dir else None,
+        "model": args.model,
+        "gui_url": f"{base}/ui/",
+        "api_base_url": f"{base}/v1/kev",
+        "docs_url": f"{base}/docs",
+        "allowed_hosts": sorted(allowed_hosts),
+    }
+    return app, info
+
+
+def _cmd_gui(args: argparse.Namespace) -> dict[str, Any]:
+    import sys
+
+    import uvicorn
+
+    app, info = _build_gui_app(args)
+    if args.host not in _LOOPBACK_HOSTS:
+        print(
+            f"WARNING: binding the unauthenticated GUI to {args.host!r}. Anyone who can reach "
+            "this port can start jobs and manage models. Mutating /ui/api requests are only "
+            f"accepted for Host headers in {info['allowed_hosts']} (extend with --allow-host).",
+            file=sys.stderr,
+        )
+    print(
+        f"CommandKev GUI: {info['gui_url']}\n"
+        f"Inference API: {info['api_base_url']}  (docs: {info['docs_url']})\n"
+        f"Workspace:     {info['workspace']}",
+        file=sys.stderr,
+        flush=True,
+    )
+    uvicorn.run(app, host=args.host, port=args.port)
+    return info
+
+
 def _cmd_bench(args: argparse.Namespace) -> dict[str, Any]:
     cfg = _load_train_cfg(args.config)
     if args.backend == "heuristic":
@@ -476,6 +562,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8081)
 
+    p_gui = sub.add_parser(
+        "gui",
+        parents=[common],
+        help="Run the local management GUI (/ui/) together with the /v1/kev/* API",
+    )
+    p_gui.add_argument("--host", default="127.0.0.1", help="Bind address (default loopback)")
+    p_gui.add_argument("--port", type=int, default=8081)
+    p_gui.add_argument(
+        "--workspace", default="workspace", help="Workspace root for datasets/models/jobs"
+    )
+    p_gui.add_argument(
+        "--config", default=None, help="YAML ServeConfig (mode, timeout_ms, thresholds, ...)"
+    )
+    p_gui.add_argument(
+        "--configs-dir", default=None, help="Training config presets dir (default ./configs)"
+    )
+    p_gui.add_argument(
+        "--presets-dir",
+        default=None,
+        help="Read-only pretrained model presets dir (default ./artifacts/presets if present)",
+    )
+    p_gui.add_argument(
+        "--model",
+        default=None,
+        help="Model id to serve at startup (workspace name or 'preset:<path>'); default: heuristic",
+    )
+    p_gui.add_argument(
+        "--backend",
+        choices=["auto", "mlx", "torch"],
+        default="auto",
+        help="Inference backend for --model",
+    )
+    p_gui.add_argument("--mode", choices=["active", "shadow"], default=None)
+    p_gui.add_argument(
+        "--allow-host",
+        action="append",
+        default=None,
+        help="Extra Host header value accepted for mutating GUI requests (repeatable)",
+    )
+    p_gui.add_argument("--max-upload-mb", type=float, default=64.0)
+
     p_bn = sub.add_parser("bench", parents=[common], help="Benchmark p50/p95 inference latency")
     p_bn.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_bn.add_argument("--weights", default=None, help="Optional model.safetensors path")
@@ -532,6 +659,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "calibrate": _cmd_calibrate,
         "eval": _cmd_eval,
         "serve": _cmd_serve,
+        "gui": _cmd_gui,
         "bench": _cmd_bench,
         "corpus": _cmd_corpus,
     }
