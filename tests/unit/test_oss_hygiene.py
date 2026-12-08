@@ -94,6 +94,7 @@ class TestOssReleaseHygiene:
             REPO_ROOT / "tests",
             REPO_ROOT / "configs",
             REPO_ROOT / "docs",
+            REPO_ROOT / "examples",
         ]
         scan_files = [
             REPO_ROOT / "README.md",
@@ -103,7 +104,14 @@ class TestOssReleaseHygiene:
         for directory in scan_dirs:
             if directory.is_dir():
                 for path in directory.rglob("*"):
-                    if path.is_file() and path.suffix in {".py", ".yaml", ".yml", ".md", ".toml"}:
+                    if path.is_file() and path.suffix in {
+                        ".py",
+                        ".yaml",
+                        ".yml",
+                        ".md",
+                        ".toml",
+                        ".json",
+                    }:
                         scan_files.append(path)
 
         offenders: list[str] = []
