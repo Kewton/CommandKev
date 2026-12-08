@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CommandKev GUI</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>CommandKev</h1>
+    <nav id="nav">
+      <a href="#data" data-tab="data">データ</a>
+      <a href="#models" data-tab="models">モデル</a>
+      <a href="#train" data-tab="train">学習</a>
+      <a href="#jobs" data-tab="jobs">ジョブ</a>
+      <a href="#inference" data-tab="inference">推論</a>
+    </nav>
+    <div class="spacer"></div>
+    <div id="status" class="meta"></div>
+  </header>
+  <main id="view"></main>
+  <div id="toast" aria-live="polite"></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

@@ -412,7 +412,12 @@ def create_gui_app(
     )
 
     if (STATIC_DIR / "index.html").is_file():
+        from fastapi.responses import RedirectResponse
         from fastapi.staticfiles import StaticFiles
+
+        @app.get("/", include_in_schema=False)
+        async def _root() -> RedirectResponse:
+            return RedirectResponse(url="/ui/")
 
         app.mount("/ui", StaticFiles(directory=STATIC_DIR, html=True), name="ui")
 

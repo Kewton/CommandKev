@@ -202,3 +202,17 @@ def test_gui_end_to_end_dataset_train_eval_bench(client: TestClient, workspace: 
     assert len(jobs) >= 3
     status = json.loads((workspace.jobs_dir / jobs[0]["id"] / "status.json").read_text())
     assert status["state"] == "succeeded"
+
+
+def test_static_ui_is_served(client: TestClient) -> None:
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code in (302, 307) and r.headers["location"] == "/ui/"
+    page = client.get("/ui/")
+    assert page.status_code == 200 and "CommandKev" in page.text
+    assert 'src="app.js"' in page.text
+    js = client.get("/ui/app.js")
+    assert js.status_code == 200 and "javascript" in js.headers["content-type"]
+    assert "innerHTML" not in js.text  # all dynamic text goes through textContent / DOM nodes
+    assert client.get("/ui/style.css").status_code == 200
+    # API routes still take precedence over the static mount
+    assert client.get("/ui/api/info").status_code == 200
