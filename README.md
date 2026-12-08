@@ -93,9 +93,10 @@ Every `.safetensors` artifact is saved atomically alongside `<stem>.head_meta.js
 
 ---
 
-## CommandInfer Integration
+## CommandInfer Integration & Google Colab Training
 
-See [docs/commandinfer_integration.md](docs/commandinfer_integration.md) for the 3-file integration guide (FastAPI sub-router mount with shared `asyncio.Semaphore` and sidecar launch for `CommandInfer`).
+- **CommandInfer Integration**: See [docs/commandinfer_integration.md](docs/commandinfer_integration.md) for the 3-file integration guide (FastAPI sub-router mount with shared `asyncio.Semaphore` and sidecar launch for `CommandInfer`).
+- **Google Colab Training & MLX Weight Transfer**: See [docs/colab_training.md](docs/colab_training.md) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
 
 ---
 

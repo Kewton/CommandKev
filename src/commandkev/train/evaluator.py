@@ -253,11 +253,21 @@ def evaluate_weights(
     backend_name: str = "auto",
     repeat_threshold: float | None = None,
     drift_threshold: float | None = None,
+    feature_cache: BackboneFeatureCache | None = None,
+    feature_cache_path: str | Path | None = None,
 ) -> EvalReport:
     """Load saved weights into the selected backend and run full evaluation."""
     backend = build_trainable_backend(cfg, backend_name=backend_name)
     backend.load_weights(weights_path)
-    return evaluate_backend(
+    if feature_cache is not None:
+        cache = feature_cache
+        if feature_cache_path is not None and cache.disk_cache_path is None:
+            raw_p = Path(feature_cache_path)
+            cache.disk_cache_path = raw_p if raw_p.suffix == ".npz" else Path(f"{raw_p}.npz")
+    else:
+        cache = BackboneFeatureCache(backend.backbone, disk_cache_path=feature_cache_path)
+    initial_cache_entries = len(cache)
+    report = evaluate_backend(
         backend,
         cfg,
         span_val=span_val,
@@ -265,4 +275,10 @@ def evaluate_weights(
         token_budget=token_budget,
         repeat_threshold=repeat_threshold,
         drift_threshold=drift_threshold,
+        feature_cache=cache,
     )
+    if cache.disk_cache_path is not None and (
+        len(cache) > initial_cache_entries or not cache.disk_cache_path.is_file()
+    ):
+        cache.save_to_disk()
+    return report

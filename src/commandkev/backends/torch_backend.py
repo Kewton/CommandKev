@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from ..train.losses import (
 )
 from ..weights import load_weights as _load_weights_file
 from ..weights import save_weights as _save_weights_file
-from .backbone import BackboneProtocol, DummyBackbone
+from .backbone import BackboneProtocol, DummyBackbone, cuda_native_bf16_supported
 from .protocol import (
     EncodedTextResult,
     GuardBackendResult,
@@ -30,6 +31,9 @@ from .protocol import (
 # ---------------------------------------------------------------------------
 # Blocks ported from torch_ref/model.py with unified real cos/sin RoPE
 # ---------------------------------------------------------------------------
+
+
+logger = logging.getLogger(__name__)
 
 
 class TorchRMSNorm(nn.Module):
@@ -384,7 +388,20 @@ class TorchSignalBackend:
         # Policy: select CUDA on NVIDIA hosts; use CPU on non-CUDA hosts for deterministic parity.
         resolved = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
         self.device = torch.device(resolved)
-        self.use_amp = bool(use_amp and self.device.type == "cuda")
+        self.amp_dtype: torch.dtype | None = None
+        if use_amp and self.device.type == "cuda":
+            if cuda_native_bf16_supported(self.device):
+                self.use_amp = True
+                self.amp_dtype = torch.bfloat16
+            else:
+                logger.warning(
+                    "CUDA device %s does not natively support bfloat16 (e.g., Turing T4 SM 7.5); "
+                    "disabling AMP and falling back to float32 for training stability and MLX parity.",
+                    self.device,
+                )
+                self.use_amp = False
+        else:
+            self.use_amp = False
 
         self.adapter_cfg = adapter_cfg
         self.backbone: BackboneProtocol = backbone or DummyBackbone()
@@ -463,8 +480,8 @@ class TorchSignalBackend:
         return self._optimizer
 
     def _amp_ctx(self) -> Any:
-        if self.use_amp and self.device.type == "cuda":
-            return torch.amp.autocast("cuda", dtype=torch.bfloat16)
+        if self.use_amp and self.device.type == "cuda" and self.amp_dtype is not None:
+            return torch.amp.autocast("cuda", dtype=self.amp_dtype)
         return nullcontext()
 
     def encode_hidden(

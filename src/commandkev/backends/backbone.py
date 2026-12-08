@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -11,7 +12,48 @@ import numpy as np
 
 from ..config import BackboneConfig
 
+logger = logging.getLogger(__name__)
+
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+|[^\sA-Za-z0-9_]")
+
+
+def cuda_native_bf16_supported(device: Any | None = None) -> bool:
+    """Return True only when the target CUDA device natively supports bfloat16 (SM 8.0+).
+
+    PyTorch 2.3+ defaults ``torch.cuda.is_bf16_supported(including_emulation=True)``, which
+    returns ``True`` on Turing GPUs such as Google Colab T4 (Compute Capability 7.5) via
+    software emulation. Checking both compute capability (``major >= 8``) and
+    ``including_emulation=False`` ensures T4 GPUs reliably trigger the safe fallback path.
+    """
+    import torch
+
+    if device is not None:
+        dev_type = getattr(device, "type", None)
+        if dev_type is not None and dev_type != "cuda":
+            return False
+        if isinstance(device, str) and not device.startswith("cuda"):
+            return False
+
+    if not torch.cuda.is_available():
+        return False
+    if getattr(torch.version, "hip", None):
+        return True
+
+    try:
+        major, _ = torch.cuda.get_device_capability(device)
+        if int(major) < 8:
+            return False
+    except Exception:
+        pass
+
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        try:
+            major, _ = torch.cuda.get_device_capability(device)
+            return int(major) >= 8
+        except Exception:
+            return bool(torch.cuda.is_bf16_supported())
 
 
 def truncate_token_ids(
@@ -426,10 +468,34 @@ class HuggingFaceBackbone:
         )
 
         model_kwargs = dict(load_kwargs)
-        if self._device.type in ("cuda", "mps"):
-            model_kwargs["dtype"] = torch.bfloat16
+        selected_dtype: Any | None = None
+        if self._device.type == "cuda":
+            if cuda_native_bf16_supported(self._device):
+                selected_dtype = torch.bfloat16
+            else:
+                logger.warning(
+                    "CUDA device %s does not natively support bfloat16 (e.g., Turing T4 SM 7.5); "
+                    "falling back to float16 for HuggingFaceBackbone %r.",
+                    self._device,
+                    source,
+                )
+                selected_dtype = torch.float16
+        elif self._device.type == "mps":
+            selected_dtype = torch.bfloat16
 
-        raw_model = AutoModel.from_pretrained(source, **model_kwargs)
+        self._dtype: Any | None = selected_dtype
+        if selected_dtype is not None:
+            model_kwargs["dtype"] = selected_dtype
+
+        try:
+            raw_model = AutoModel.from_pretrained(source, **model_kwargs)
+        except TypeError as exc:
+            if selected_dtype is not None and "dtype" in str(exc):
+                legacy_kwargs = dict(load_kwargs)
+                legacy_kwargs["torch_dtype"] = selected_dtype
+                raw_model = AutoModel.from_pretrained(source, **legacy_kwargs)
+            else:
+                raise
         # Unwrap multimodal wrapper models (e.g., Qwen3_5Model) to their text encoder.
         text_model = getattr(raw_model, "language_model", raw_model)
         text_model.eval()

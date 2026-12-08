@@ -163,6 +163,7 @@ def _cmd_train(args: argparse.Namespace) -> dict[str, Any]:
         guard_train=guard_train,
         guard_val=guard_val,
         output_dir=args.out_dir,
+        feature_cache_path=args.feature_cache,
     )
     summary = res.as_dict()
     summary["command"] = "train"
@@ -189,6 +190,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> dict[str, Any]:
         guard_val=guard_val,
         backend_name=args.backend,
         per_class_guard=not args.scalar_guard,
+        feature_cache_path=args.feature_cache,
     )
     summary = report.as_dict()
     summary["command"] = "calibrate"
@@ -215,6 +217,7 @@ def _cmd_eval(args: argparse.Namespace) -> dict[str, Any]:
         guard_val=guard_val,
         token_budget=args.budget,
         backend_name=args.backend,
+        feature_cache_path=args.feature_cache,
     )
     summary = report.as_dict()
     summary["command"] = "eval"
@@ -407,6 +410,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--out-dir", required=True, help="Output directory for weights & logs")
     p_tr.add_argument("--backend", choices=["auto", "mlx", "torch"], default=None)
     p_tr.add_argument("--epochs", type=int, default=None)
+    p_tr.add_argument(
+        "--feature-cache",
+        default=None,
+        help="Optional .npz disk path to load/save Backbone Feature Cache (e.g. on Google Drive)",
+    )
 
     p_cal = sub.add_parser("calibrate", help="Optimize Temperature Scaling on validation set")
     p_cal.add_argument("--weights", required=True, help="Path to model.safetensors")
@@ -414,6 +422,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--data-dir", required=True, help="Directory with val JSONL")
     p_cal.add_argument("--backend", choices=["auto", "mlx", "torch"], default="auto")
     p_cal.add_argument("--scalar-guard", action="store_true")
+    p_cal.add_argument(
+        "--feature-cache",
+        default=None,
+        help="Optional .npz disk path to load/save Backbone Feature Cache",
+    )
 
     p_ev = sub.add_parser("eval", help="Evaluate Recall@Budget, Guard FPR, ECE, and latency")
     p_ev.add_argument("--weights", required=True, help="Path to model.safetensors")
@@ -421,6 +434,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--data-dir", required=True, help="Directory with val JSONL")
     p_ev.add_argument("--budget", type=int, default=500)
     p_ev.add_argument("--backend", choices=["auto", "mlx", "torch"], default="auto")
+    p_ev.add_argument(
+        "--feature-cache",
+        default=None,
+        help="Optional .npz disk path to load/save Backbone Feature Cache",
+    )
 
     p_srv = sub.add_parser("serve", help="Run standalone FastAPI server exposing /v1/kev/*")
     p_srv.add_argument("--config", default=None, help="YAML ServeConfig path")

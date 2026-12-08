@@ -65,6 +65,7 @@ class TrainResult:
     cache_hit_rate: float
     train_losses: list[float]
     val_losses: list[float]
+    feature_cache_path: Path | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -80,6 +81,9 @@ class TrainResult:
             "cache_hits": self.cache_hits,
             "cache_misses": self.cache_misses,
             "cache_hit_rate": round(self.cache_hit_rate, 4),
+            "feature_cache_path": (
+                str(self.feature_cache_path) if self.feature_cache_path is not None else None
+            ),
         }
 
 
@@ -260,6 +264,7 @@ def train_model(
     output_dir: str | Path,
     backend_name: str | None = None,
     feature_cache: BackboneFeatureCache | None = None,
+    feature_cache_path: str | Path | None = None,
     span_head_name: str = "span_scorer",
     guard_head_name: str = "guard",
 ) -> TrainResult:
@@ -268,7 +273,21 @@ def train_model(
     resolved_backend_name = select_backend_name(backend_name or hp.backend)
     backend = build_trainable_backend(cfg, backend_name=resolved_backend_name)
 
-    cache = feature_cache if feature_cache is not None else BackboneFeatureCache(backend.backbone)
+    if feature_cache is not None:
+        cache = feature_cache
+        if feature_cache_path is not None and cache.disk_cache_path is None:
+            raw_p = Path(feature_cache_path)
+            cache.disk_cache_path = raw_p if raw_p.suffix == ".npz" else Path(f"{raw_p}.npz")
+    else:
+        cache = BackboneFeatureCache(backend.backbone, disk_cache_path=feature_cache_path)
+
+    initial_cache_entries = len(cache)
+    persisted_cache_path: Path | None = (
+        cache.disk_cache_path
+        if (cache.disk_cache_path is not None and cache.disk_cache_path.is_file())
+        else None
+    )
+    cache_saved_after_warmup = False
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -371,6 +390,19 @@ def train_model(
                 epoch_losses.append(metrics.total_loss)
                 state.train_losses.append(metrics.total_loss)
 
+        # Persist feature cache atomically right after epoch 1 feature extraction completes
+        # so runtime disconnects (e.g., Google Colab) never lose frozen backbone features.
+        if (
+            not cache_saved_after_warmup
+            and hp.use_feature_cache
+            and cache.disk_cache_path is not None
+        ):
+            if len(cache) > initial_cache_entries or not cache.disk_cache_path.is_file():
+                persisted_cache_path = cache.save_to_disk()
+            else:
+                persisted_cache_path = cache.disk_cache_path
+            cache_saved_after_warmup = True
+
         mean_train = float(np.mean(epoch_losses)) if epoch_losses else 0.0
         _write_train_log(
             log_path,
@@ -442,4 +474,5 @@ def train_model(
         cache_hit_rate=cache.hit_rate,
         train_losses=state.train_losses,
         val_losses=state.val_losses,
+        feature_cache_path=persisted_cache_path,
     )

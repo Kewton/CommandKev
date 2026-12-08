@@ -276,6 +276,7 @@ def calibrate_weights(
     t_max: float = 3.0,
     guard_max_fpr: float = 0.05,
     feature_cache: BackboneFeatureCache | None = None,
+    feature_cache_path: str | Path | None = None,
     backend: Any | None = None,
 ) -> CalibrationReport:
     """Optimize regularized temperature parameters & Guard thresholds and update metadata."""
@@ -284,11 +285,14 @@ def calibrate_weights(
         backend if backend is not None else build_trainable_backend(cfg, backend_name=backend_name)
     )
     resolved_backend.load_weights(w_path)
-    cache = (
-        feature_cache
-        if feature_cache is not None
-        else BackboneFeatureCache(resolved_backend.backbone)
-    )
+    if feature_cache is not None:
+        cache = feature_cache
+        if feature_cache_path is not None and cache.disk_cache_path is None:
+            raw_p = Path(feature_cache_path)
+            cache.disk_cache_path = raw_p if raw_p.suffix == ".npz" else Path(f"{raw_p}.npz")
+    else:
+        cache = BackboneFeatureCache(resolved_backend.backbone, disk_cache_path=feature_cache_path)
+    initial_cache_entries = len(cache)
     eff_lambda = cfg.training.calibration_reg_lambda if reg_lambda is None else reg_lambda
 
     report = CalibrationReport(weights_path=w_path, backend_name=resolved_backend.backend_name)
@@ -393,5 +397,10 @@ def calibrate_weights(
             ece_before=ece_before,
             ece_after=ece_after,
         )
+
+    if cache.disk_cache_path is not None and (
+        len(cache) > initial_cache_entries or not cache.disk_cache_path.is_file()
+    ):
+        cache.save_to_disk()
 
     return report

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -134,7 +135,13 @@ class BackboneFeatureCache:
         disk_cache_path: str | Path | None = None,
     ) -> None:
         self.backbone = backbone
-        self.disk_cache_path = Path(disk_cache_path) if disk_cache_path is not None else None
+        if disk_cache_path is not None:
+            raw_path = Path(disk_cache_path)
+            self.disk_cache_path: Path | None = (
+                raw_path if raw_path.suffix == ".npz" else Path(f"{raw_path}.npz")
+            )
+        else:
+            self.disk_cache_path = None
         self._store: dict[str, np.ndarray] = {}
         self.hits: int = 0
         self.misses: int = 0
@@ -208,11 +215,22 @@ class BackboneFeatureCache:
         return len(self._store)
 
     def save_to_disk(self, path: str | Path | None = None) -> Path:
-        target = Path(path) if path is not None else self.disk_cache_path
-        if target is None:
+        raw_target = Path(path) if path is not None else self.disk_cache_path
+        if raw_target is None:
             raise ValueError("No disk cache path specified")
+        target = raw_target if raw_target.suffix == ".npz" else Path(f"{raw_target}.npz")
         target.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(str(target), **self._store)
+        tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            with tmp_path.open("wb") as fh:
+                np.savez(fh, **self._store)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, target)
+        except Exception:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
         return target
 
     def load_from_disk(self, path: str | Path) -> int:

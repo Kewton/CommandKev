@@ -8,10 +8,13 @@ import numpy as np
 import pytest
 
 from commandkev.backends.backbone import DummyBackbone, compute_level_valid_steps, pad_hidden_batch
-from commandkev.backends.mlx_backend import MlxSignalBackend, precompute_rope_mlx
 from commandkev.backends.torch_backend import TorchSignalBackend, precompute_rope_torch
 from commandkev.schemas import AdapterConfig, HeadSpec, SpanItem
 from commandkev.weights import WeightCompatibilityError
+
+pytest.importorskip("mlx.core", reason="MLX is only available on Apple Silicon")
+
+from commandkev.backends.mlx_backend import MlxSignalBackend, precompute_rope_mlx  # noqa: E402
 
 pytestmark = pytest.mark.parity
 
