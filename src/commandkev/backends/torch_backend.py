@@ -580,6 +580,7 @@ class TorchSignalBackend:
             intent_sims=intent_sims,
             session_sims=session_sims,
             intent_coarse=all_enc.coarse_vecs[0].copy(),
+            span_repr_vecs=spans_np.copy(),
         )
 
     def score_guard(

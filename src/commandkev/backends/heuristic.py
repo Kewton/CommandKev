@@ -112,11 +112,13 @@ class HeuristicBackend:
         logits: list[float] = []
         intent_sims: list[float] = []
         session_sims: list[float] = []
+        span_vecs: list[np.ndarray] = []
 
         for span in spans:
             span_tokens = _tokenize(span.text)
             span_paths = _extract_paths(span.text)
             span_vec = _hash_embed(span.text, self.hidden_size)
+            span_vecs.append(span_vec)
 
             overlap = (
                 len(intent_tokens & span_tokens) / max(len(intent_tokens), 1)
@@ -158,6 +160,7 @@ class HeuristicBackend:
             intent_sims=intent_sims,
             session_sims=session_sims,
             intent_coarse=intent_vec,
+            span_repr_vecs=np.stack(span_vecs, axis=0) if span_vecs else None,
         )
 
     def score_guard(

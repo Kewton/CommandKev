@@ -14,7 +14,8 @@ CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspi
 | Component | Status | Verified Behavior |
 | :--- | :---: | :--- |
 | **Post-Tool Context Gate (`SpanScorerHead`)** | **Production-ready** | E2E verified on SWE-bench Verified 24 tasks (`45.8% -> 45.8%` solve-rate parity, up to **89.5%** single-turn compression, **72.9%** avg on `>=3k`-token turns, real-world reversible Blob `sed -n` reinspect, **0/1,218** fallbacks, p50 **41.7 ms** / p95 **111.1 ms**). |
-| **Pre-Tool Action Guard (`GuardHead`)** | **Experimental** | Achieves **F1 0.887** (`FPR 2.35%`) on offline unseen-repo hold-out (`Py/TS/Rust`). In live `CommandAgent` runs, simple retry loops are already intercepted by built-in deterministic guards; semantic stagnation detection is planned for `v0.2`. |
+| **Post-Tool Stateful Guard v2 (`advisory`)** | **Production-ready (Zero-Retraining)** | Reuses the exact same `v0.1.2` `qwen3-0.6b` weights (0 retraining) to emit APC-safe 1-line Soft Nudges on `semantic_error_repeat` (error-type gate + 64d cosine + normalized Jaccard, `0/11` PASS FPR) and `exploration_stagnation` (`75.0%` action conversion rate from read-only loops to source edits; `-25%` empty patches; **11/11** PASS tasks preserved with 0 regressions). |
+| **Pre-Tool Action Guard (`GuardHead`)** | **Experimental** | Achieves **F1 0.887** (`FPR 2.35%`) on offline unseen-repo hold-out (`Py/TS/Rust`); serves as an optional pre-tool safety valve alongside Post-Tool Guard v2. |
 | **Cross-Platform Weight Parity (MLX ⇄ PyTorch)** | **Production-ready** | Train on NVIDIA CUDA (PyTorch) or Apple Silicon (MLX) and load the exact same `.safetensors` + `.head_meta.json` directly on the other backend (`atol=1e-4` verified). |
 | **Fail-Open & Concurrency Controls** | **Production-ready** | Strict Fail-Open timeout (`timeout_ms=300` -> `HeuristicBackend`), `max_concurrent_forwards` GPU semaphore, Shadow Mode (`mode: "shadow"`), and LRU + TTL session GC. |
 
@@ -57,24 +58,24 @@ uv run kev pull qwen3-0.6b
 
 ---
 
-## Verified E2E Benchmark (`v0.1.2`)
+## Verified E2E Benchmark (`v0.1.2` + Guard v2)
 
-Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B-A3B-oQ4e-mtp`, Apple M3 Ultra 256 GB, 4-parallel, 1800s cap, kernel-isolated Docker `--isolate-network`, identical `CommandAgent` binary, official `swebench 5.0.2` Docker grading; see [`CommandInfer#18`](https://github.com/Kewton/CommandInfer/pull/18) and [`CommandAgent#1315`](https://github.com/Kewton/CommandAgent/pull/1315)):
+Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B-A3B-oQ4e-mtp`, Apple M3 Ultra 256 GB, 4-parallel, 1800s cap, `max_iterations=40`, kernel-isolated Docker `--isolate-network`, official `swebench 5.0.2` Docker grading; see [`CommandInfer#18`](https://github.com/Kewton/CommandInfer/pull/18) and [`CommandAgent#1315`](https://github.com/Kewton/CommandAgent/pull/1315)):
 
-| Metric | Kev OFF (Baseline) | Kev ON (`qwen3-0.6b`) | Delta |
-| :--- | :---: | :---: | :---: |
-| **SWE-bench Verified Resolved** | **11 / 24 (45.8%)** | **11 / 24 (45.8%)** | **±0 (zero regression)** |
-| **Timeouts (`>= 1780s`) / Non-empty Patches** | 0 / 24 ・ 20 / 24 | 0 / 24 ・ 20 / 24 | 0 timeouts |
-| **Batch Wall-Clock (4-parallel)** | 4,163.2 s (69.4 m) | **3,963.9 s (66.1 m)** | **-199.3 s (-4.8%)** |
-| **Mean / Max Tail Wall-Clock** | 645.5 s / 1,213.5 s | **613.4 s / 915.3 s** | **-5.0% / -24.6%** |
-| **Total Prefill Time (`prefill_seconds`)** | 1,612.6 s | **1,442.7 s** | **-169.9 s (-10.5%)** |
-| **Total GPU Request Time (`request_seconds`)** | 14,185.4 s | **13,170.2 s** | **-1,015.2 s (-7.2%)** |
-| **KV Prefix Cache Hit Rate (APC)** | 96.26% | **96.36%** | **+0.10 pt (non-destructive)** |
-| **Peak Inference RSS (`omlx_rss_gb_max`)** | 43.89 GB | **37.51 GB** | **-6.38 GB (-14.5%)** |
-| **Context Gate Compression (`50 turns` / `>=3k tok`)** | 0 calls (0 overhead) | **51.6% weighted / 72.9% long** | max **89.5%** (`6,496 -> 738` tok) |
-| **Fast Signal Lane Latency / Fallbacks / Errors** | — | **p50 41.7 ms / p95 111.1 ms** | **0 / 1,218 fallbacks, 0 errors** |
+| Metric | Kev OFF (Baseline) | Kev ON (`v0.1.2` SpanScorer) | Kev ON + Guard v2 (Zero-Retraining) | Guard v2 vs OFF |
+| :--- | :---: | :---: | :---: | :---: |
+| **SWE-bench Verified Resolved** | **11 / 24 (45.8%)** | **11 / 24 (45.8%)** | **11 / 24 (45.8%)** | **±0 (11/11 exact parity)** |
+| **Empty Patches (`0 B`) / Timeouts** | 4 / 24 ・ 0 | 4 / 24 ・ 0 | **3 / 24 ・ 0** | **-25.0% empty patches** |
+| **Batch Wall-Clock (4-parallel)** | 4,163.2 s (69.4 m) | 3,963.9 s (66.1 m) | **3,688.7 s (61.5 m)** | **-474.5 s (-11.4%)** |
+| **Median (p50) / Max Tail Wall-Clock** | 664.8 s / 1,213.5 s | 676.2 s / **915.3 s** | **542.2 s** / 954.1 s | **-18.4% / -21.4%** |
+| **Total GPU Request Time (`request_seconds`)** | 14,185.4 s | 13,170.2 s | **12,259.9 s** | **-1,925.5 s (-13.6%)** |
+| **Total Decode Time (`generation_seconds`)** | 12,572.7 s | 11,727.5 s | **10,692.6 s** | **-1,880.1 s (-15.0%)** |
+| **KV Prefix Cache Hit Rate (APC)** | 96.26% | **96.36%** | **96.19%** | **non-destructive** |
+| **Peak Inference RSS (`omlx_rss_gb_max`)** | 43.89 GB | 37.51 GB | **33.10 GB** | **-10.79 GB (-24.6%)** |
+| **Fast Signal Lane Latency / Fallbacks** | — | p50 41.7 ms / p95 111.1 ms (`0/1,218`) | **p50 42.1 ms / p95 108.2 ms (`0/1,139`)** | **0.0% fallback, 0 errors** |
+| **Guard v2 Advisories / Action Conversion** | — | — | **16 nudges (3 semantic / 13 stagnation)** | **75.0% (9/12) converted to edits** |
 
-> **Honest scope note**: CommandKev `v0.1.2` does **not** magically boost SWE-bench solve rate above the base LLM, nor does it rewrite past conversation turns (preserving 96.36% APC Prefix Cache hit rate). Its proven value in `v0.1.2` is **zero-regression, reversible compression of large tool outputs at ~42 ms**, translating into lower prefill/GPU time, lower peak memory, and tighter tail latency under concurrent agent execution. Preset weights are certified zero-contamination against all 500 SWE-bench Verified tasks (`excluded_overlap_count == 0`; see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
+> **Honest scope note**: CommandKev does **not** magically boost SWE-bench solve rate above the base LLM, nor does it rewrite past conversation turns (preserving ~96.2% APC Prefix Cache hit rate). Its proven value is **zero-regression, reversible compression of large tool outputs (~42 ms) + zero-retraining Post-Tool Stateful Guard v2**, cutting batch wall-clock (-11.4%), GPU compute time (-13.6%), peak inference RSS (-24.6%), tail latency (-21.4%), and empty patches (-25.0%) under concurrent agent execution. Preset weights are certified zero-contamination against all 500 SWE-bench Verified tasks (`excluded_overlap_count == 0`; see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
 
 ---
 

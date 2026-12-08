@@ -29,6 +29,7 @@ from ..chunkers import (
 from ..config import ServeConfig
 from ..schemas import (
     FailedAttempt,
+    GuardAdvisory,
     GuardRequest,
     GuardResponse,
     GuardSignal,
@@ -42,7 +43,7 @@ from ..schemas import (
     ShadowMetadata,
     SpanItem,
 )
-from .session import SessionStore
+from .session import SessionRecord, SessionStore, extract_error_type
 
 _logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -103,6 +104,7 @@ class CommandKevEngine:
             max_sessions=self.config.max_sessions,
             ttl_seconds=self.config.session_ttl_seconds,
             max_failed_attempts=self.config.max_failed_attempts,
+            error_history_size=self.config.semantic_error_history_size,
             clock=clock,
         )
         self._switching = False
@@ -119,6 +121,8 @@ class CommandKevEngine:
             "tokens_in": 0,
             "tokens_out": 0,
             "guard_triggers": 0,
+            "advisory_semantic_repeat": 0,
+            "advisory_stagnation": 0,
         }
         self._session_metrics: dict[str, dict[str, int]] = {}
 
@@ -444,6 +448,56 @@ class CommandKevEngine:
         would_keep_ids = [spans[i].span_id for i in sorted(would_keep_indices)]
 
         is_shadow = self.config.mode == "shadow"
+        advisory: GuardAdvisory | None = None
+        if session_rec is not None:
+            tool_low = request.tool_name.strip().lower()
+            if request.is_error:
+                err_idx = self._select_error_span_index(spans, backend_result.calibrated_probs)
+                repr_vec: np.ndarray | None = None
+                if (
+                    backend_result.span_repr_vecs is not None
+                    and err_idx < backend_result.span_repr_vecs.shape[0]
+                ):
+                    repr_vec = backend_result.span_repr_vecs[err_idx]
+                session_rec.record_error_observation(
+                    spans[err_idx].text,
+                    repr_vec=repr_vec,
+                    min_cos64=self.config.semantic_error_min_cos64,
+                    hybrid_threshold=self.config.semantic_error_hybrid_threshold,
+                )
+                advisory = self._evaluate_session_advisory(
+                    session_rec,
+                    check_semantic_error=True,
+                    check_stagnation=True,
+                )
+            elif tool_low in {"read", "grep", "glob", "read_only_bash"}:
+                max_prob = (
+                    max(backend_result.calibrated_probs)
+                    if backend_result.calibrated_probs
+                    else None
+                )
+                session_rec.record_read_observation(
+                    max_span_score=max_prob,
+                    cold_threshold=self.config.stagnation_cold_relevance_threshold,
+                )
+                advisory = self._evaluate_session_advisory(
+                    session_rec,
+                    check_semantic_error=False,
+                    check_stagnation=True,
+                )
+            elif tool_low == "bash":
+                session_rec.record_bash_success()
+                advisory = self._evaluate_session_advisory(
+                    session_rec,
+                    check_semantic_error=False,
+                    check_stagnation=True,
+                )
+            elif tool_low in {"edit", "write"}:
+                session_rec.record_source_edit(
+                    request.target_files,
+                    is_explicit_edit=(tool_low == "edit"),
+                )
+
         elapsed_ms = (self._clock() - t0) * 1000.0
 
         scored_spans: list[ScoredSpan] = []
@@ -479,6 +533,7 @@ class CommandKevEngine:
             fallback_used=fallback_used,
             tokens_in=toks_in,
             tokens_out=toks_out,
+            advisory_trigger=advisory.trigger if advisory is not None else "none",
         )
         shadow_meta: ShadowMetadata | None = None
         if is_shadow:
@@ -508,6 +563,7 @@ class CommandKevEngine:
             selected_span_ids=selected_ids,
             spans=scored_spans,
             shadow=shadow_meta,
+            advisory=advisory,
         )
 
     async def guard(self, request: GuardRequest) -> GuardResponse:
@@ -631,38 +687,134 @@ class CommandKevEngine:
             shadow=shadow_meta,
         )
 
+    @staticmethod
+    def _select_error_span_index(spans: list[SpanItem], probs: list[float]) -> int:
+        """Select the most informative error-bearing span index (preferring root traceback tail)."""
+        for idx in range(len(spans) - 1, -1, -1):
+            if extract_error_type(spans[idx].text):
+                return idx
+        for idx in range(len(spans) - 1, -1, -1):
+            if spans[idx].protected:
+                return idx
+        if probs and len(probs) == len(spans):
+            return max(range(len(spans)), key=lambda i: probs[i])
+        return len(spans) - 1
+
+    def _evaluate_session_advisory(
+        self,
+        session_rec: SessionRecord,
+        *,
+        check_semantic_error: bool,
+        check_stagnation: bool,
+    ) -> GuardAdvisory | None:
+        """Evaluate Guard v2 advisory while enforcing shadow-mode non-intervention."""
+        is_shadow = self.config.mode == "shadow"
+        advisory = session_rec.evaluate_advisory(
+            check_semantic_error=check_semantic_error,
+            check_stagnation=check_stagnation,
+            cooldown_turns=self.config.advisory_cooldown_turns,
+            error_streak_threshold=self.config.semantic_error_streak_threshold,
+            read_only_streak_threshold=self.config.stagnation_read_only_streak,
+            cold_read_streak_threshold=self.config.stagnation_cold_read_streak,
+            no_edit_turn_cap=self.config.stagnation_no_edit_turn_cap,
+            record_fire=True,
+        )
+        if is_shadow:
+            if advisory.trigger != "none":
+                _logger.info(
+                    "shadow advisory session=%s trigger=%s reason=%s",
+                    session_rec.session_id,
+                    advisory.trigger,
+                    advisory.reason,
+                )
+            return None
+        return advisory
+
     async def record_session_event(
         self,
         session_id: str,
         request: SessionEventRequest,
     ) -> SessionEventResponse:
-        """Update session coarse state and failure ledger with an incoming agent event."""
+        """Update session coarse state, failure ledger, and Guard v2 trackers."""
         rec = self._sessions.get_or_create(session_id)
-        enc: EncodedTextResult
-        enc, backend_used, _fallback_used, _reason = await self._call_backend(
-            lambda b: b.encode_texts([request.text])
-        )
-
+        advisory: GuardAdvisory | None = None
         drift = 0.0
-        if enc.coarse_vecs.shape[0] > 0:
-            drift = rec.update_coarse_state(enc.coarse_vecs[0])
+        backend_used = self.backend.backend_name
 
-        if request.event_type == "failure":
-            rec.record_failure(
-                FailedAttempt(
-                    action=request.text,
-                    error_type=request.error_type,
-                    error_message=request.error_message,
-                    target_files=list(request.target_files),
-                    timestamp=self._clock(),
-                )
+        if request.event_type == "edit":
+            is_explicit_edit = request.tool_name.strip().lower() != "write"
+            rec.record_source_edit(
+                list(request.target_files),
+                is_explicit_edit=is_explicit_edit,
             )
+            if self.config.mode != "shadow":
+                advisory = GuardAdvisory(
+                    trigger="none",
+                    consecutive_same_error=rec.consecutive_same_error,
+                    last_error_cosine_sim=round(rec.last_error_cosine_sim, 4),
+                    last_error_hybrid_sim=round(rec.last_error_hybrid_sim, 4),
+                    read_only_streak=rec.read_only_streak,
+                    cold_read_streak=rec.cold_read_streak,
+                    edit_count=rec.source_edit_count,
+                )
+        elif request.event_type == "bash_ok":
+            rec.record_bash_success()
+            advisory = self._evaluate_session_advisory(
+                rec,
+                check_semantic_error=False,
+                check_stagnation=True,
+            )
+        elif request.event_type == "read_only":
+            rec.record_read_observation(
+                max_span_score=request.max_span_score,
+                cold_threshold=self.config.stagnation_cold_relevance_threshold,
+            )
+            advisory = self._evaluate_session_advisory(
+                rec,
+                check_semantic_error=False,
+                check_stagnation=True,
+            )
+        else:
+            enc: EncodedTextResult
+            enc, backend_used, _fallback_used, _reason = await self._call_backend(
+                lambda b: b.encode_texts([request.text])
+            )
+            if enc.coarse_vecs.shape[0] > 0:
+                drift = rec.update_coarse_state(enc.coarse_vecs[0])
+
+            if request.event_type == "failure":
+                rec.record_failure(
+                    FailedAttempt(
+                        action=request.text,
+                        error_type=request.error_type,
+                        error_message=request.error_message,
+                        target_files=list(request.target_files),
+                        timestamp=self._clock(),
+                    )
+                )
+                err_text = request.text
+                if request.error_message and request.error_message not in err_text:
+                    err_text = f"{err_text}\n{request.error_message}".strip()
+                repr_vec = enc.repr_vecs[0] if enc.repr_vecs.shape[0] > 0 else None
+                rec.record_error_observation(
+                    err_text,
+                    repr_vec=repr_vec,
+                    explicit_error_type=request.error_type,
+                    min_cos64=self.config.semantic_error_min_cos64,
+                    hybrid_threshold=self.config.semantic_error_hybrid_threshold,
+                )
+                advisory = self._evaluate_session_advisory(
+                    rec,
+                    check_semantic_error=True,
+                    check_stagnation=True,
+                )
 
         self._record_telemetry(
             kind="event",
             session_id=session_id,
             latency_ms=0.0,
             fallback_used=False,
+            advisory_trigger=advisory.trigger if advisory is not None else "none",
         )
         return SessionEventResponse(
             session_id=session_id,
@@ -670,6 +822,7 @@ class CommandKevEngine:
             failed_attempt_count=len(rec.failed_attempts),
             drift_score=drift,
             backend_used=backend_used,
+            advisory=advisory,
         )
 
     def _record_telemetry(
@@ -682,6 +835,7 @@ class CommandKevEngine:
         tokens_in: int = 0,
         tokens_out: int = 0,
         guard_triggered: bool = False,
+        advisory_trigger: str = "none",
     ) -> None:
         self._metrics["kev_requests"] += 1
         if kind == "score_spans":
@@ -698,6 +852,10 @@ class CommandKevEngine:
         self._metrics["tokens_out"] += int(tokens_out)
         if guard_triggered:
             self._metrics["guard_triggers"] += 1
+        if advisory_trigger == "semantic_error_repeat":
+            self._metrics["advisory_semantic_repeat"] += 1
+        elif advisory_trigger == "exploration_stagnation":
+            self._metrics["advisory_stagnation"] += 1
 
         if session_id:
             sm = self._session_metrics.setdefault(
@@ -708,6 +866,8 @@ class CommandKevEngine:
                     "tokens_in": 0,
                     "tokens_out": 0,
                     "guard_triggers": 0,
+                    "advisory_semantic_repeat": 0,
+                    "advisory_stagnation": 0,
                 },
             )
             sm["kev_requests"] += 1
@@ -717,6 +877,10 @@ class CommandKevEngine:
             sm["tokens_out"] += int(tokens_out)
             if guard_triggered:
                 sm["guard_triggers"] += 1
+            if advisory_trigger == "semantic_error_repeat":
+                sm["advisory_semantic_repeat"] += 1
+            elif advisory_trigger == "exploration_stagnation":
+                sm["advisory_stagnation"] += 1
 
     def metrics(self) -> dict[str, Any]:
         """Return live telemetry summary (latency percentiles, fallbacks, token savings, guard triggers)."""

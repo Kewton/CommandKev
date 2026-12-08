@@ -29,6 +29,7 @@ class ScoreSpansBackendResult:
     intent_sims: list[float] = field(default_factory=list)
     session_sims: list[float] = field(default_factory=list)
     intent_coarse: np.ndarray | None = None
+    span_repr_vecs: np.ndarray | None = None
 
 
 @dataclass(slots=True)

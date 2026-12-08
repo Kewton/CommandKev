@@ -176,6 +176,15 @@ class ServeConfig(BaseModel):
     scope_drift_threshold: float = 0.7
     stale_gap_penalty: float = 0.15
     dual_score_session_weight: float = 0.20
+    advisory_cooldown_turns: int = 4
+    semantic_error_history_size: int = 5
+    semantic_error_min_cos64: float = 0.90
+    semantic_error_hybrid_threshold: float = 0.72
+    semantic_error_streak_threshold: int = 3
+    stagnation_read_only_streak: int = 14
+    stagnation_cold_read_streak: int = 6
+    stagnation_cold_relevance_threshold: float = 0.45
+    stagnation_no_edit_turn_cap: int = 26
     weights_path: str | None = None
     extra_head_paths: dict[str, str] = Field(default_factory=dict)
     backbone: BackboneConfig = Field(default_factory=BackboneConfig)
@@ -186,6 +195,12 @@ class ServeConfig(BaseModel):
         "max_concurrent_forwards",
         "max_sessions",
         "max_failed_attempts",
+        "advisory_cooldown_turns",
+        "semantic_error_history_size",
+        "semantic_error_streak_threshold",
+        "stagnation_read_only_streak",
+        "stagnation_cold_read_streak",
+        "stagnation_no_edit_turn_cap",
         mode="before",
     )
     @classmethod
@@ -203,6 +218,9 @@ class ServeConfig(BaseModel):
         "scope_drift_threshold",
         "stale_gap_penalty",
         "dual_score_session_weight",
+        "semantic_error_min_cos64",
+        "semantic_error_hybrid_threshold",
+        "stagnation_cold_relevance_threshold",
         mode="before",
     )
     @classmethod

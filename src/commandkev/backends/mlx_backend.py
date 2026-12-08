@@ -589,6 +589,7 @@ class MlxSignalBackend:
             intent_sims=intent_sims,
             session_sims=session_sims,
             intent_coarse=np.asarray(all_coarse_mx[0], dtype=np.float32).copy(),
+            span_repr_vecs=spans_np.copy(),
         )
 
     def score_guard(
