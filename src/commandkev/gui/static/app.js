@@ -434,6 +434,100 @@ const ModelsView = {
     replace(root,
       h("section", { class: "panel" }, h("h2", {}, "モデル", h("span", { class: "actions" }, h("button", { onclick: () => refresh() }, "再読込"))), this.list),
       this.detail,
+      this.importPanel(),
+    );
+  },
+
+  // Import externally trained weights (e.g. Google Colab) into workspace/models/<name>.
+  importPanel() {
+    const files = {
+      "model.safetensors": h("input", { type: "file", accept: ".safetensors", required: true }),
+      "model.head_meta.json": h("input", { type: "file", accept: ".json", required: true }),
+      "train_log.jsonl": h("input", { type: "file", accept: ".jsonl" }),
+      "eval.json": h("input", { type: "file", accept: ".json" }),
+      "calibration.json": h("input", { type: "file", accept: ".json" }),
+    };
+    const name = h("input", { required: true, placeholder: "colab-qwen3-0.6b-001" });
+    const source = h("input", { value: "colab" });
+    const presetSel = h("select");
+    const metaInfo = h("div", { class: "note" });
+    const status = h("div");
+    let metaBackbone = null;
+
+    const fillPresets = () => {
+      const train = store.presets.filter((p) => p.kind === "train");
+      const match = train.filter((p) => metaBackbone && p.backbone_id === metaBackbone);
+      const rest = train.filter((p) => !match.includes(p));
+      replace(presetSel,
+        h("option", { value: "" }, "(割り当てない — 推論のみ)"),
+        match.map((p, i) => h("option", { value: p.name, selected: i === 0 }, `${p.name}  (${p.backbone_id}) ✓ backbone 一致`)),
+        rest.map((p) => h("option", { value: p.name }, `${p.name}  (${p.backbone_id ?? "?"})`)));
+    };
+    files["model.head_meta.json"].addEventListener("change", async () => {
+      const f = files["model.head_meta.json"].files[0];
+      metaBackbone = null;
+      if (f) {
+        try {
+          const meta = JSON.parse(await f.text());
+          metaBackbone = meta.backbone_id ?? null;
+          replace(metaInfo, `head_meta: backbone_id=${meta.backbone_id}, hidden_size=${meta.hidden_size}, heads=${Object.keys(meta.heads || {}).join(", ")}, created_by_backend=${meta.created_by_backend ?? "?"}`);
+          if (!name.value && meta.backbone_id) name.value = `import-${meta.backbone_id.split("/").pop().toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}`;
+        } catch (_) {
+          replace(metaInfo, "head_meta.json を JSON として読めません");
+        }
+      }
+      fillPresets();
+    });
+    fillPresets();
+    // Presets may not be loaded yet on first mount; refill once they arrive.
+    this.refillImportPresets = () => { if (presetSel.options.length <= 1) fillPresets(); };
+
+    const submit = async (e) => {
+      e.preventDefault();
+      const model = name.value.trim();
+      const enc = encodeURIComponent(model);
+      replace(status, "アップロード中…");
+      try {
+        for (const [fname, input] of Object.entries(files)) {
+          const file = input.files[0];
+          if (!file) continue;
+          replace(status, `アップロード中: ${fname}`);
+          await api("PUT", `/model-imports/${enc}/files/${encodeURIComponent(fname)}`, file, { headers: { "content-type": "application/octet-stream" } });
+        }
+        replace(status, "検証中…");
+        const info = await api("POST", `/model-imports/${enc}/commit`, { preset: presetSel.value || null, source: source.value || "import" });
+        replace(status, badge("取り込み完了", "ok"));
+        toast(`「${info.id}」を取り込みました`);
+        this.selected = info.id;
+        this.pendingSelect = info.id;
+        await refresh();
+      } catch (err) {
+        replace(status, h("p", { class: "warnbox", style: "color:var(--err);background:var(--err-weak)" }, err.message));
+        await api("DELETE", `/model-imports/${enc}`).catch(() => null);
+      }
+    };
+
+    return h("section", { class: "panel" },
+      h("h2", {}, "モデルを取り込む（Colab 等で学習した重み）"),
+      h("form", { onsubmit: submit },
+        h("div", { class: "row" },
+          h("label", {}, "model.safetensors（必須）", files["model.safetensors"]),
+          h("label", {}, "model.head_meta.json（必須）", files["model.head_meta.json"]),
+        ),
+        metaInfo,
+        h("div", { class: "row" },
+          h("label", {}, "train_log.jsonl（任意）", files["train_log.jsonl"]),
+          h("label", {}, "eval.json（任意）", files["eval.json"]),
+          h("label", {}, "calibration.json（任意）", files["calibration.json"]),
+        ),
+        h("div", { class: "row" },
+          h("label", {}, "モデル名", name),
+          h("label", { style: "flex:0 1 140px" }, "取得元ラベル", source),
+          h("label", { style: "flex:2 1 300px" }, "学習設定（プリセット）", presetSel),
+        ),
+        h("p", { class: "note" }, "較正（kev calibrate）済みの model.safetensors と model.head_meta.json の組を選んでください。SHA-256 で組の一致を検証します（best.safetensors との取り違えはエラーになります）。プリセットを割り当てると、ローカルで較正・評価・ベンチが行えます。"),
+        h("div", { class: "row", style: "align-items:center" }, h("button", { class: "primary", type: "submit" }, "取り込む"), status),
+      ),
     );
   },
 
@@ -443,10 +537,13 @@ const ModelsView = {
   },
 
   refresh() {
+    this.refillImportPresets?.();
     const rows = store.models.map((m) =>
       h("tr", { class: `clickable ${this.selected === m.id ? "selected" : ""}`, onclick: () => this.select(m.id) },
         h("td", {}, m.name, " ", m.serving ? badge("推論中", "info") : null),
-        h("td", {}, badge(m.source === "preset" ? "preset (読取専用)" : "workspace", m.source === "preset" ? "" : "info")),
+        h("td", {}, badge(m.source === "preset" ? "preset (読取専用)" : "workspace", m.source === "preset" ? "" : "info"),
+          m.origin && !["synthetic", "traces"].includes(m.origin) && m.source !== "preset" ? [" ", badge(`取込: ${m.origin}`, "warn")] : null,
+          m.source === "workspace" && m.has_weights && !m.has_config ? [" ", badge("設定未割当", "")] : null),
         h("td", {}, badge(m.status)),
         h("td", {}, m.backbone_id ?? "-"),
         h("td", {}, (m.heads || []).join(", ")),
@@ -517,6 +614,8 @@ const ModelsView = {
             id: m.id, backbone_id: m.backbone_id, backbone_hidden_size: m.backbone_hidden_size, hidden_size: m.hidden_size,
             heads: (m.heads || []).join(", "), 較正: m.calibrated ? "済" : "未", 作成日時: fmtTime(m.created_at),
             学習データ: m.dataset ? `${m.dataset}/${splitLabel(m.split)}` : "-", preset: m.manifest?.preset,
+            取得元: m.manifest?.imported_at ? `${m.origin} (取込 ${fmtTime(m.manifest.imported_at)})` : undefined,
+            created_by_backend: m.head_meta?.created_by_backend,
           }),
           h("h3", {}, "ヘッド（温度・推奨閾値）"),
           h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "head"), h("th", {}, "temperature"), h("th", {}, "recommended_threshold"))),
@@ -540,9 +639,25 @@ const ModelsView = {
           h("button", { onclick: () => run("calibrate") }, "較正"),
           h("button", { onclick: () => run("eval") }, "評価"),
           h("button", { onclick: () => run("bench") }, "ベンチ"))
-        : h("p", { class: "note" }, busy ? "ジョブ実行中のため操作できません。" : m.read_only ? "読み取り専用モデルです。" : "学習済みの重み・設定がまだありません。"),
+        : (!m.read_only && m.has_weights && !m.has_config && !busy)
+          ? this.assignConfigForm(m)
+          : h("p", { class: "note" }, busy ? "ジョブ実行中のため操作できません。" : m.read_only ? "読み取り専用モデルです（推論のみ）。" : "学習済みの重みがまだありません。"),
       m.config_yaml ? [h("h3", {}, "学習設定 (config.yaml)"), h("pre", {}, m.config_yaml)] : null,
     ));
+  },
+
+  assignConfigForm(m) {
+    const train = store.presets.filter((p) => p.kind === "train");
+    const match = train.filter((p) => p.backbone_id === m.backbone_id);
+    const sel = h("select", {}, [...match, ...train.filter((p) => !match.includes(p))].map((p, i) =>
+      h("option", { value: p.name, selected: i === 0 && match.length > 0 }, `${p.name}  (${p.backbone_id ?? "?"})${match.includes(p) ? " ✓ backbone 一致" : ""}`)));
+    const assign = async () => {
+      const info = await guarded(() => api("POST", `${modelPath(m.id)}/config`, { preset: sel.value }), "学習設定を割り当てました");
+      if (info) { await refresh(); this.select(m.id, { quiet: true }); }
+    };
+    return h("div", {},
+      h("p", { class: "note" }, "このモデルは推論に使えます。ローカルで較正・評価・ベンチを行うには、学習時と同じ学習設定（プリセット）を割り当ててください。backbone・次元が一致しない場合はエラーになります。"),
+      h("div", { class: "row" }, h("label", {}, "学習設定（プリセット）", sel), h("button", { class: "primary", onclick: assign }, "割り当てる")));
   },
 
   async remove(id) {

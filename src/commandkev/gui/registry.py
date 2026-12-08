@@ -429,6 +429,7 @@ def _model_info(model_id: str, model_dir: Path, *, read_only: bool) -> dict[str,
         "id": model_id,
         "name": model_dir.name if not read_only else model_id[len(PRESET_PREFIX) :],
         "source": "preset" if read_only else "workspace",
+        "origin": manifest.get("source"),  # e.g. "colab" for imported weights
         "read_only": read_only,
         "status": manifest.get("status", "ready" if weights.is_file() else "incomplete"),
         "has_weights": weights.is_file(),

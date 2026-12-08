@@ -390,8 +390,13 @@ class GuiService:
         if read_only:
             raise ConflictError(f"Preset model is read-only: {model_id}")
         cfg_path = model_dir / "config.yaml"
-        if not cfg_path.is_file() or not (model_dir / "model.safetensors").is_file():
-            raise ConflictError(f"Model '{model_id}' has no trained weights/config yet")
+        if not (model_dir / "model.safetensors").is_file():
+            raise ConflictError(f"Model '{model_id}' has no trained weights yet")
+        if not cfg_path.is_file():
+            raise ConflictError(
+                f"Model '{model_id}' has no training config; assign a matching preset first "
+                "(POST /ui/api/models/<id>/config)"
+            )
         if self._model_busy(model_id):
             raise ConflictError(f"Model '{model_id}' is used by an active job")
         from ..config import load_train_config
