@@ -4,12 +4,43 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "commandkev"
-version = "0.1.1"
-description = "Trainable, local-first & stateful System-1 signal engine for autonomous coding agents."
+version = "0.1.2"
+description = "Local-first System-1 signal sidecar for coding agents: reversible ~42ms context compression without breaking Prefix Cache or SWE-bench accuracy."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+authors = [
+    { name = "Kewton" },
+]
+keywords = [
+    "ai-agents",
+    "coding-agent",
+    "context-compression",
+    "llm-sidecar",
+    "mlx",
+    "pytorch",
+    "fastapi",
+    "swebench",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://github.com/Kewton/CommandKev"
+Repository = "https://github.com/Kewton/CommandKev"
+Issues = "https://github.com/Kewton/CommandKev/issues"
+Releases = "https://github.com/Kewton/CommandKev/releases"
+Changelog = "https://github.com/Kewton/CommandKev/blob/main/CHANGELOG.md"
 dependencies = [
     "numpy>=1.26",
     "pydantic>=2.7",

@@ -228,24 +228,58 @@ def _cmd_eval(args: argparse.Namespace) -> dict[str, Any]:
 def _cmd_serve(args: argparse.Namespace) -> dict[str, Any]:
     import uvicorn
 
+    from .presets import build_serve_config_for_preset, ensure_preset
     from .server import create_app
 
     cfg = _load_serve_cfg(args.config)
-    updates: dict[str, Any] = {}
-    if args.weights:
-        updates["weights_path"] = args.weights
-    if args.mode:
-        updates["mode"] = args.mode
-    if args.backend:
-        updates["backend"] = args.backend
-    if updates:
-        cfg = cfg.model_copy(update=updates)
+    if args.preset and args.weights:
+        raise ValueError("Pass either --preset or --weights, not both")
+
+    if args.preset:
+        resolved = ensure_preset(args.preset, cache_dir=args.cache_dir)
+        cfg = build_serve_config_for_preset(
+            resolved,
+            base_cfg=cfg,
+            backend=args.backend,
+            mode=args.mode,
+        )
+    else:
+        updates: dict[str, Any] = {}
+        if args.weights:
+            updates["weights_path"] = args.weights
+        if args.mode:
+            updates["mode"] = args.mode
+        if args.backend:
+            updates["backend"] = args.backend
+        if updates:
+            cfg = cfg.model_copy(update=updates)
 
     backend = _build_serving_backend(cfg)
     engine = CommandKevEngine(cfg, backend=backend)
     app = create_app(cfg, engine=engine)
     uvicorn.run(app, host=args.host, port=args.port)
-    return {"command": "serve", "host": args.host, "port": args.port}
+    return {"command": "serve", "host": args.host, "port": args.port, "preset": args.preset}
+
+
+def _cmd_pull(args: argparse.Namespace) -> dict[str, Any]:
+    from .presets import ensure_preset, list_presets
+
+    if args.list or (not args.preset and not args.all):
+        return {
+            "command": "pull",
+            "presets": [spec.as_dict() for spec in list_presets()],
+        }
+
+    targets = [spec.name for spec in list_presets()] if args.all else [args.preset]
+    pulled = [
+        ensure_preset(
+            name,
+            cache_dir=args.cache_dir,
+            force=args.force,
+        ).as_dict()
+        for name in targets
+    ]
+    return {"command": "pull", "pulled": pulled}
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -263,6 +297,7 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     from .gui.app import DEFAULT_ALLOWED_HOSTS, create_gui_app
     from .gui.registry import Workspace
     from .gui.serving import serve_config_for_model
+    from .presets import PresetNotFoundError, ensure_preset, lookup_preset
 
     cfg = _load_serve_cfg(args.config)
     updates: dict[str, Any] = {"backend": "heuristic", "weights_path": None}
@@ -270,14 +305,26 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         updates["mode"] = args.mode
     cfg = cfg.model_copy(update=updates)
 
+    presets_dir = _default_dir(args.presets_dir, "artifacts/presets")
+    model_id = args.model
+    if model_id and model_id.startswith("preset:") and args.presets_dir is None:
+        try:
+            lookup_preset(model_id)
+        except PresetNotFoundError:
+            pass
+        else:
+            resolved = ensure_preset(model_id)
+            presets_dir = str(resolved.preset_root)
+            model_id = f"preset:{resolved.spec.full_id}"
+
     workspace = Workspace.create(
         args.workspace,
         configs_dir=_default_dir(args.configs_dir, "configs"),
-        presets_dir=_default_dir(args.presets_dir, "artifacts/presets"),
+        presets_dir=presets_dir,
     )
-    if args.model:
+    if model_id:
         # Fail fast on an unknown / incomplete model before binding the port.
-        serve_config_for_model(workspace, args.model, cfg, backend=args.backend)
+        serve_config_for_model(workspace, model_id, cfg, backend=args.backend)
 
     allowed_hosts = set(DEFAULT_ALLOWED_HOSTS) | set(args.allow_host or [])
     if args.host not in ("0.0.0.0", "::"):
@@ -287,7 +334,7 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         config=cfg,
         allowed_hosts=allowed_hosts,
         max_upload_bytes=int(args.max_upload_mb * 1024 * 1024),
-        serving_model_id=args.model,
+        serving_model_id=model_id,
         serving_backend=args.backend,
     )
     host_for_url = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
@@ -301,7 +348,7 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         "workspace": str(workspace.root),
         "configs_dir": str(workspace.configs_dir) if workspace.configs_dir else None,
         "presets_dir": str(workspace.presets_dir) if workspace.presets_dir else None,
-        "model": args.model,
+        "model": model_id,
         "gui_url": f"{base}/ui/",
         "api_base_url": f"{base}/v1/kev",
         "docs_url": f"{base}/docs",
@@ -557,10 +604,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_srv.add_argument("--config", default=None, help="YAML ServeConfig path")
     p_srv.add_argument("--weights", default=None, help="Optional model.safetensors path")
+    p_srv.add_argument(
+        "--preset",
+        default=None,
+        help="Official preset name (e.g. 'qwen3-0.6b' or 'qwen3.5-4b'); auto-pulls on first use",
+    )
+    p_srv.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Override preset cache directory (default ~/.cache/commandkev/presets)",
+    )
     p_srv.add_argument("--backend", choices=["heuristic", "mlx", "torch", "auto"], default=None)
     p_srv.add_argument("--mode", choices=["active", "shadow"], default=None)
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8081)
+
+    p_pull = sub.add_parser(
+        "pull",
+        parents=[common],
+        help="Download and SHA-256 verify official pretrained preset weights from GitHub Releases",
+    )
+    p_pull.add_argument(
+        "preset",
+        nargs="?",
+        default=None,
+        help="Official preset name (e.g. 'qwen3-0.6b', 'qwen3.5-4b')",
+    )
+    p_pull.add_argument("--all", action="store_true", help="Pull all official presets")
+    p_pull.add_argument("--list", action="store_true", help="List available official presets")
+    p_pull.add_argument("--force", action="store_true", help="Re-download even if cached")
+    p_pull.add_argument("--cache-dir", default=None, help="Override preset cache directory")
 
     p_gui = sub.add_parser(
         "gui",
@@ -659,6 +732,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "calibrate": _cmd_calibrate,
         "eval": _cmd_eval,
         "serve": _cmd_serve,
+        "pull": _cmd_pull,
         "gui": _cmd_gui,
         "bench": _cmd_bench,
         "corpus": _cmd_corpus,

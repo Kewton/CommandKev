@@ -1,13 +1,80 @@
 # CommandKev
 
-**Trainable, Local-First & Stateful System-1 Signal Engine** for autonomous coding agents (`CommandAgent`, `CommandInfer`).
+[![CI](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml/badge.svg)](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[![Release v0.1.2](https://img.shields.io/github/v/release/Kewton/CommandKev)](https://github.com/Kewton/CommandKev/releases)
 
-CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspired Hierarchical Adapter** (see [Background & Lineage](#background--lineage)) (`token -> mid -> top`) over a frozen backbone, it maintains long-horizon session context (Coarse State) in memory and returns calibrated probability/score arrays in a single forward pass:
+**Local-First, Stateful System-1 Signal Sidecar** for autonomous coding agents ([`CommandAgent`](https://github.com/Kewton/CommandAgent), [`CommandInfer`](https://github.com/Kewton/CommandInfer)).
 
-- **Span Scoring (`SpanScorerHead`)**: Ranks test-log / grep spans under a strict token budget while unconditionally protecting `Traceback` / `FAILED` / pytest assertion spans.
-- **Action Guard (`GuardHead`)**: Estimates calibrated `repeat_failure` and `scope_drift` probabilities before an agent loops or edits outside its target scope.
-- **Cross-Platform Weight Parity (MLX ⇄ PyTorch)**: Train on NVIDIA CUDA (PyTorch) or Apple Silicon (MLX) and load the exact same `.safetensors` + `<stem>.head_meta.json` directly on the other backend with zero conversion (`atol=1e-4` verified).
-- **Production Safety**: Strict Fail-Open timeout (`timeout_ms=300` -> `HeuristicBackend`), external `asyncio.Semaphore` GPU arbitration, Shadow Mode (`mode: "shadow"`), and LRU + TTL session GC.
+CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspired Hierarchical Adapter** (see [Background & Lineage](#background--lineage)) (`token -> mid -> top`) over a frozen 0.6B backbone, it scores tool outputs in a single forward pass—**reversibly compressing 128 KB-scale tool outputs in ~42 ms without degrading Prefix Cache hit rate (96.36%) or SWE-bench Verified solve rate (45.8%), while cutting parallel GPU compute time (-7.2%), prefill time (-10.5%), peak inference RSS (-14.5%), and worst-case tail latency (-24.6%)**.
+
+### Feature Status (`v0.1.2`)
+
+| Component | Status | Verified Behavior |
+| :--- | :---: | :--- |
+| **Post-Tool Context Gate (`SpanScorerHead`)** | **Production-ready** | E2E verified on SWE-bench Verified 24 tasks (`45.8% -> 45.8%` solve-rate parity, up to **89.5%** single-turn compression, **72.9%** avg on `>=3k`-token turns, real-world reversible Blob `sed -n` reinspect, **0/1,218** fallbacks, p50 **41.7 ms** / p95 **111.1 ms**). |
+| **Pre-Tool Action Guard (`GuardHead`)** | **Experimental** | Achieves **F1 0.887** (`FPR 2.35%`) on offline unseen-repo hold-out (`Py/TS/Rust`). In live `CommandAgent` runs, simple retry loops are already intercepted by built-in deterministic guards; semantic stagnation detection is planned for `v0.2`. |
+| **Cross-Platform Weight Parity (MLX ⇄ PyTorch)** | **Production-ready** | Train on NVIDIA CUDA (PyTorch) or Apple Silicon (MLX) and load the exact same `.safetensors` + `.head_meta.json` directly on the other backend (`atol=1e-4` verified). |
+| **Fail-Open & Concurrency Controls** | **Production-ready** | Strict Fail-Open timeout (`timeout_ms=300` -> `HeuristicBackend`), `max_concurrent_forwards` GPU semaphore, Shadow Mode (`mode: "shadow"`), and LRU + TTL session GC. |
+
+---
+
+## 3-Minute Quickstart (Auto-Pull Official Preset)
+
+Requires Python 3.11+ and [`uv`](https://docs.astral.sh/uv/). On first run, `kev serve --preset qwen3-0.6b` automatically downloads and SHA-256 verifies the 896 KB adapter/head weights from [GitHub Releases (`v0.1.2`)](https://github.com/Kewton/CommandKev/releases/tag/v0.1.2) into `~/.cache/commandkev/presets/` (see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
+
+```bash
+# 1. Install (Apple Silicon MLX, or replace `--extra mlx` with `--extra torch --extra train` on Linux/CUDA)
+uv sync --extra mlx --extra server
+
+# 2. Start the Fast Signal Lane server (auto-pulls verified qwen3-0.6b preset weights)
+uv run kev serve --preset qwen3-0.6b --port 18081
+```
+
+In a second terminal, score a noisy test log under a strict token budget:
+
+```bash
+curl -s http://127.0.0.1:18081/v1/kev/score_spans \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "session_id": "demo-1",
+    "intent": "Fix AssertionError in src/calc.py",
+    "token_budget": 120,
+    "spans": [
+      {"span_id": "s0", "text": "tests/test_ok.py::test_1 PASSED\ntests/test_ok.py::test_2 PASSED", "source_type": "test_log", "protected": false, "token_count": 40},
+      {"span_id": "s1", "text": "Traceback (most recent call last):\n  File \"src/calc.py\", line 42\nAssertionError: expected 0 got None", "source_type": "test_log", "protected": true, "token_count": 35}
+    ]
+  }' | python3 -m json.tool
+```
+
+You can also pre-download or inspect official presets explicitly:
+
+```bash
+uv run kev pull --list
+uv run kev pull qwen3-0.6b
+```
+
+---
+
+## Verified E2E Benchmark (`v0.1.2`)
+
+Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B-A3B-oQ4e-mtp`, Apple M3 Ultra 256 GB, 4-parallel, 1800s cap, kernel-isolated Docker `--isolate-network`, identical `CommandAgent` binary, official `swebench 5.0.2` Docker grading; see [`CommandInfer#18`](https://github.com/Kewton/CommandInfer/pull/18) and [`CommandAgent#1315`](https://github.com/Kewton/CommandAgent/pull/1315)):
+
+| Metric | Kev OFF (Baseline) | Kev ON (`qwen3-0.6b`) | Delta |
+| :--- | :---: | :---: | :---: |
+| **SWE-bench Verified Resolved** | **11 / 24 (45.8%)** | **11 / 24 (45.8%)** | **±0 (zero regression)** |
+| **Timeouts (`>= 1780s`) / Non-empty Patches** | 0 / 24 ・ 20 / 24 | 0 / 24 ・ 20 / 24 | 0 timeouts |
+| **Batch Wall-Clock (4-parallel)** | 4,163.2 s (69.4 m) | **3,963.9 s (66.1 m)** | **-199.3 s (-4.8%)** |
+| **Mean / Max Tail Wall-Clock** | 645.5 s / 1,213.5 s | **613.4 s / 915.3 s** | **-5.0% / -24.6%** |
+| **Total Prefill Time (`prefill_seconds`)** | 1,612.6 s | **1,442.7 s** | **-169.9 s (-10.5%)** |
+| **Total GPU Request Time (`request_seconds`)** | 14,185.4 s | **13,170.2 s** | **-1,015.2 s (-7.2%)** |
+| **KV Prefix Cache Hit Rate (APC)** | 96.26% | **96.36%** | **+0.10 pt (non-destructive)** |
+| **Peak Inference RSS (`omlx_rss_gb_max`)** | 43.89 GB | **37.51 GB** | **-6.38 GB (-14.5%)** |
+| **Context Gate Compression (`50 turns` / `>=3k tok`)** | 0 calls (0 overhead) | **51.6% weighted / 72.9% long** | max **89.5%** (`6,496 -> 738` tok) |
+| **Fast Signal Lane Latency / Fallbacks / Errors** | — | **p50 41.7 ms / p95 111.1 ms** | **0 / 1,218 fallbacks, 0 errors** |
+
+> **Honest scope note**: CommandKev `v0.1.2` does **not** magically boost SWE-bench solve rate above the base LLM, nor does it rewrite past conversation turns (preserving 96.36% APC Prefix Cache hit rate). Its proven value in `v0.1.2` is **zero-regression, reversible compression of large tool outputs at ~42 ms**, translating into lower prefill/GPU time, lower peak memory, and tighter tail latency under concurrent agent execution. Preset weights are certified zero-contamination against all 500 SWE-bench Verified tasks (`excluded_overlap_count == 0`; see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
 
 ---
 
@@ -40,7 +107,7 @@ uv sync --extra torch --extra train
 
 ---
 
-## Quickstart CLI (`kev`)
+## Training & Advanced CLI (`kev`)
 
 ```bash
 # 1. Extract leak-free (task_id-grouped) train/val datasets from traces + git diff
@@ -140,6 +207,7 @@ Security notes:
 | `POST /v1/kev/sessions/{session_id}/events` | Update session Coarse State and failure ledger |
 | `DELETE /v1/kev/sessions/{session_id}` | Evict a session immediately (TTL auto-GC also runs on access) |
 | `GET /v1/kev/health` | Return backend status, mode, loaded heads, active session count, `backbone_id`, and `switching` (true while the serving model is being hot-swapped) |
+| `GET /v1/kev/metrics` | Return aggregate and per-session Fast Signal Lane telemetry (`kev_requests`, `kev_fallbacks`, `tokens_in`/`tokens_out`, `guard_triggers`, `kev_latency_p50_ms`, `kev_latency_p95_ms`, `max_concurrent_forwards`) |
 
 When the serving backend is unavailable (timeout, error, or an in-progress model switch), responses fail open to the heuristic backend and report it via `fallback_used` / `fallback_reason` (`timeout`, `semaphore_timeout`, `backend_error:*`, `switching`).
 
