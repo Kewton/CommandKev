@@ -150,6 +150,7 @@ Requires the `server` extra (plus `mlx` and/or `torch` for trained models), e.g.
 uv run kev gui                                   # http://127.0.0.1:8081/ui/
 uv run kev gui --port 8090 --workspace ./workspace --mode shadow
 uv run kev gui --model my-model --backend auto   # serve a workspace model at startup
+uv run kev gui --model preset:qwen3-0.6b          # short preset names work too (auto-pull)
 uv run kev gui --model preset:commandkev-multilang-v0.1/qwen3-0.6b
 ```
 
@@ -176,10 +177,12 @@ uv run kev gui --model preset:commandkev-multilang-v0.1/qwen3-0.6b
 
 The UI is available in English and Japanese (switch in the top-right corner; the default follows the browser language).
 
+**Step-by-step tutorial** with screenshots: [English](docs/tutorial/gui.en.md) / [日本語](docs/tutorial/gui.ja.md) — data → train → evaluate → import → inference → API, from a fresh clone and an empty workspace.
+
 | Tab | What you can do |
 | :--- | :--- |
 | **Data** | List datasets (flat `kev extract` layout and `kev corpus build` layout with `repo_stratified_task_split` / `unseen_repo_split`), preview records, delete, and create datasets: synthetic traces, uploaded trace JSONL, or the public SWE corpus |
-| **Models** | Workspace models plus read-only presets (`artifacts/presets/`): heads, temperatures / recommended thresholds, loss curve, eval / calibration / bench results; run calibrate, eval (`val` or `test` split), bench; switch the serving model; **import weights trained elsewhere** (e.g. Google Colab) with SHA-256 pairing / shape / preset compatibility checks, and assign a training preset to enable local calibrate / eval / bench |
+| **Models** | Workspace models plus read-only presets (`artifacts/presets/`, or the `kev pull` cache): heads, temperatures / recommended thresholds, loss curve, eval / calibration / bench results; run calibrate, eval (`val` or `test` split), bench; switch the serving model; **import weights trained elsewhere** (e.g. Google Colab) with SHA-256 pairing / shape / preset compatibility checks, and assign a training preset to enable local calibrate / eval / bench |
 | **Train** | Pick dataset + split + config preset (`configs/*.yaml`), override `epochs` / `backend` / `learning_rate` / `micro_batch_size` / `seed`, optionally chain calibrate → eval, and watch the loss curve live |
 | **Jobs** | Job queue with per-step status, executed `kev` commands, stdout / stderr tail, and cancel |
 | **Inference** | Hot-swap the serving model (`auto` / `mlx` / `torch`), Score Spans and Guard playgrounds, session events, copyable `curl` examples, and the endpoint list / Swagger UI link |
