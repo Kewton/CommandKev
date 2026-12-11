@@ -14,3 +14,12 @@ logs/
 *.npz
 *.safetensors
 *.jsonl
+
+# CommandMate / agent tool state (docs/dev/team-harness.md section 9)
+/.commandcode/
+/.claude/skills/cmate-*/
+/.agents/skills/cmate-*/
+/.claude/settings.local.json
+/.commandmate/*
+!/.commandmate/verify.yaml
+!/.commandmate/profile.json
