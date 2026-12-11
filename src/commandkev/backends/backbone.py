@@ -6,16 +6,29 @@ import hashlib
 import logging
 import math
 import re
+import sys
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
 from ..config import BackboneConfig
 from ..deps import convert_import_error
+from ..paths import is_hf_repo_cached
 
 logger = logging.getLogger(__name__)
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+|[^\sA-Za-z0-9_]")
+_DOWNLOAD_NOTICE = (
+    "初回のみベースモデル {backbone_id} を Hugging Face からダウンロードします"
+    "（数分かかる場合があります）"
+)
+
+
+def _announce_download(backbone_id: str, model_path: str | None) -> None:
+    """Tell the user once, before loading, that the base model must be downloaded."""
+    if model_path or is_hf_repo_cached(backbone_id):
+        return
+    print(_DOWNLOAD_NOTICE.format(backbone_id=backbone_id), file=sys.stderr, flush=True)
 
 
 def cuda_native_bf16_supported(device: Any | None = None) -> bool:
@@ -279,6 +292,7 @@ class MlxNativeBackbone:
         self.truncation_strategy = truncation_strategy
         self._micro_batch_size = max(1, int(micro_batch_size))
 
+        _announce_download(model_id, model_path)
         source = model_path if model_path else model_id
         raw_model, tokenizer = mlx_lm.load(source)
         # Skip multimodal vision tower and unwrap directly to the text hidden-state encoder.
@@ -462,6 +476,7 @@ class HuggingFaceBackbone:
         self.truncation_strategy = truncation_strategy
         self._micro_batch_size = max(1, int(micro_batch_size))
 
+        _announce_download(model_id, model_path)
         source = model_path if model_path else model_id
         load_kwargs: dict[str, Any] = {}
         if model_path:
