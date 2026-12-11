@@ -100,6 +100,7 @@ server = [
 ]
 torch = [
     { name = "torch" },
+    { name = "transformers" },
 ]
 train = [
     { name = "datasets" },
@@ -121,6 +122,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "safetensors", specifier = ">=0.4.3" },
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.3" },
+    { name = "transformers", marker = "extra == 'torch'", specifier = ">=4.44" },
     { name = "transformers", marker = "extra == 'train'", specifier = ">=4.44" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.30" },
 ]
