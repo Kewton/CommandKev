@@ -254,6 +254,15 @@ def create_gui_router(
         path = reg.resolve_config_preset(ws, name)
         return {"name": name, "yaml": path.read_text(encoding="utf-8")}
 
+    @router.get("/official-presets")
+    def get_official_presets() -> list[dict[str, Any]]:
+        return service.list_official_presets()
+
+    @router.post("/official-presets/{name}/pull", status_code=202)
+    async def post_official_preset_pull(name: str) -> dict[str, Any]:
+        job = service.pull_official_preset(name)
+        return job.as_dict()
+
     # ---------------------------------------------------------------- models
 
     @router.get("/models")

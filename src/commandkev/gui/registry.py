@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources.abc import Traversable
@@ -151,6 +152,8 @@ class Workspace:
     root: Path
     configs_dir: Path | Traversable | None = None
     presets_dir: Path | None = None
+    presets_dirs: tuple[Path, ...] = ()
+    presets_cache_dir: Path | None = None
 
     @classmethod
     def create(
@@ -159,6 +162,8 @@ class Workspace:
         *,
         configs_dir: str | Path | Traversable | None = None,
         presets_dir: str | Path | None = None,
+        presets_dirs: Sequence[str | Path] | None = None,
+        presets_cache_dir: str | Path | None = None,
     ) -> Workspace:
         if not configs_dir:
             resolved_configs: Path | Traversable | None = None
@@ -166,10 +171,17 @@ class Workspace:
             resolved_configs = Path(configs_dir).resolve()
         else:
             resolved_configs = configs_dir
+        resolved_presets_dir = Path(presets_dir).resolve() if presets_dir else None
+        if presets_dirs is None:
+            resolved_presets_dirs = (resolved_presets_dir,) if resolved_presets_dir else ()
+        else:
+            resolved_presets_dirs = tuple(Path(d).resolve() for d in presets_dirs)
         ws = cls(
             root=Path(root).resolve(),
             configs_dir=resolved_configs,
-            presets_dir=Path(presets_dir).resolve() if presets_dir else None,
+            presets_dir=resolved_presets_dir,
+            presets_dirs=resolved_presets_dirs,
+            presets_cache_dir=Path(presets_cache_dir).resolve() if presets_cache_dir else None,
         )
         ws.ensure()
         return ws
@@ -453,6 +465,13 @@ def _model_info(model_id: str, model_dir: Path, *, read_only: bool) -> dict[str,
     }
 
 
+def preset_search_dirs(ws: Workspace) -> tuple[Path, ...]:
+    """Preset roots to scan, in priority order (local dirs before the shared cache)."""
+    if ws.presets_dirs:
+        return ws.presets_dirs
+    return (ws.presets_dir,) if ws.presets_dir is not None else ()
+
+
 def _iter_preset_model_dirs(presets_dir: Path) -> list[Path]:
     if not presets_dir.is_dir():
         return []
@@ -462,16 +481,15 @@ def _iter_preset_model_dirs(presets_dir: Path) -> list[Path]:
 def resolve_model_dir(ws: Workspace, model_id: str) -> tuple[Path, bool]:
     """Resolve a model id to `(directory, read_only)`."""
     if model_id.startswith(PRESET_PREFIX):
-        if ws.presets_dir is None:
-            raise NotFoundError(f"Model not found: {model_id}")
         rel = model_id[len(PRESET_PREFIX) :]
         parts = rel.split("/")
         if not rel or any(not NAME_RE.fullmatch(p) for p in parts):
             raise RegistryError(f"Invalid preset model id {model_id!r}")
-        model_dir = ensure_within(ws.presets_dir, ws.presets_dir.joinpath(*parts))
-        if not (model_dir / "model.safetensors").is_file():
-            raise NotFoundError(f"Model not found: {model_id}")
-        return model_dir, True
+        for presets_dir in preset_search_dirs(ws):
+            model_dir = ensure_within(presets_dir, presets_dir.joinpath(*parts))
+            if (model_dir / "model.safetensors").is_file():
+                return model_dir, True
+        raise NotFoundError(f"Model not found: {model_id}")
     model_dir = ws.model_path(model_id)
     if not model_dir.is_dir():
         raise NotFoundError(f"Model not found: {model_id}")
@@ -484,11 +502,16 @@ def list_models(ws: Workspace) -> list[dict[str, Any]]:
         for child in sorted(ws.models_dir.iterdir()):
             if child.is_dir() and NAME_RE.fullmatch(child.name):
                 out.append(_model_info(child.name, child, read_only=False))
-    if ws.presets_dir is not None:
-        for model_dir in _iter_preset_model_dirs(ws.presets_dir):
-            rel = model_dir.relative_to(ws.presets_dir).as_posix()
+    seen: set[str] = set()
+    for presets_dir in preset_search_dirs(ws):
+        for model_dir in _iter_preset_model_dirs(presets_dir):
+            rel = model_dir.relative_to(presets_dir).as_posix()
             if all(NAME_RE.fullmatch(p) for p in rel.split("/")):
-                out.append(_model_info(f"{PRESET_PREFIX}{rel}", model_dir, read_only=True))
+                model_id = f"{PRESET_PREFIX}{rel}"
+                if model_id in seen:
+                    continue
+                seen.add(model_id)
+                out.append(_model_info(model_id, model_dir, read_only=True))
     return out
 
 
