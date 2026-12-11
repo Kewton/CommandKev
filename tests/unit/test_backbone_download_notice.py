@@ -186,11 +186,21 @@ def test_backbone_with_model_path_never_announces(
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize(
+    ("backbone_cls", "installer"),
+    [
+        (HuggingFaceBackbone, _install_fake_transformers),
+        (MlxNativeBackbone, _install_fake_mlx),
+    ],
+)
 def test_download_notice_is_printed_before_the_model_load(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    backbone_cls,
+    installer,
 ) -> None:
     events: list[str] = []
-    _install_fake_transformers(monkeypatch, events)
+    installer(monkeypatch, events)
     monkeypatch.setattr(backbone_mod, "is_hf_repo_cached", lambda repo: False)
     original_announce = backbone_mod._announce_download
 
@@ -200,7 +210,7 @@ def test_download_notice_is_printed_before_the_model_load(
 
     monkeypatch.setattr(backbone_mod, "_announce_download", recording_announce)
 
-    HuggingFaceBackbone("Qwen/Qwen3-0.6B-Base")
+    backbone_cls("Qwen/Qwen3-0.6B-Base")
 
     assert events == ["notice", "load"]
     assert capsys.readouterr().err.count(NOTICE) == 1

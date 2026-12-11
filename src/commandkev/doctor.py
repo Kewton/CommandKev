@@ -22,7 +22,7 @@ from typing import Any
 
 from . import __version__, paths, presets
 from .cli_result import CliResult
-from .deps import install_hint, is_apple_silicon
+from .deps import PACKAGE_EXTRAS, install_hint, is_apple_silicon
 from .integrations import hook_status
 
 MIN_PYTHON = (3, 11)
@@ -37,6 +37,8 @@ CPU_ONLY_DETAIL = (
     "exceed the budget and fall back to HeuristicBackend on every request. "
     "Prefer the 'heuristic' backend or raise timeout_ms."
 )
+CPU_ONLY_HINT = "Use kev serve --backend heuristic, or raise timeout_ms in the serve config"
+SERVER_PACKAGES = [name for name, extra in PACKAGE_EXTRAS.items() if extra == "server"]
 
 
 @dataclass(frozen=True)
@@ -69,8 +71,14 @@ def _module_present(name: str) -> bool:
 
 def _probe_mlx() -> dict[str, Any]:
     """Report MLX availability and whether a tiny Metal operation initializes."""
-    if not (_module_present("mlx") and _module_present("mlx_lm")):
-        return {"available": False, "metal": False, "error": "mlx / mlx-lm not installed"}
+    missing = [name for name in ("mlx", "mlx_lm") if not _module_present(name)]
+    if missing:
+        return {
+            "available": False,
+            "metal": False,
+            "missing": missing,
+            "error": "missing " + ", ".join(missing),
+        }
     try:
         import mlx.core as mx
 
@@ -79,9 +87,10 @@ def _probe_mlx() -> dict[str, Any]:
         return {
             "available": True,
             "metal": False,
+            "missing": [],
             "error": f"{type(exc).__name__}: {exc}",
         }
-    return {"available": True, "metal": True, "error": None}
+    return {"available": True, "metal": True, "missing": [], "error": None}
 
 
 def _probe_torch() -> dict[str, Any]:
@@ -89,6 +98,7 @@ def _probe_torch() -> dict[str, Any]:
     info: dict[str, Any] = {
         "available": False,
         "cuda": False,
+        "mps": False,
         "device_name": None,
         "compute_capability": None,
         "bf16_native": False,
@@ -100,6 +110,11 @@ def _probe_torch() -> dict[str, Any]:
         info["error"] = f"{type(exc).__name__}: {exc}"
         return info
     info["available"] = True
+    try:
+        mps_backend = getattr(torch.backends, "mps", None)
+        info["mps"] = bool(mps_backend is not None and mps_backend.is_available())
+    except Exception:
+        info["mps"] = False
     try:
         if not torch.cuda.is_available():
             return info
@@ -146,6 +161,7 @@ def _check_inference_backend() -> Check:
     """Check MLX (Apple Silicon) or PyTorch/CUDA availability and latency risk."""
     title = "Inference backend"
     mlx_info = _probe_mlx() if is_apple_silicon() else None
+    mlx_note = ""
     if mlx_info is not None:
         if mlx_info["available"] and mlx_info["metal"]:
             return Check(
@@ -162,26 +178,31 @@ def _check_inference_backend() -> Check:
                 f"mlx / mlx-lm installed but Metal initialization failed: {mlx_info['error']}",
                 install_hint("mlx"),
             )
+        if mlx_info.get("missing") == ["mlx_lm"]:
+            mlx_note = "mlx is installed but mlx-lm is missing. "
 
     torch_info = _probe_torch()
     if not torch_info["available"]:
-        if mlx_info is None:
+        error = torch_info.get("error")
+        hint = install_hint("mlx" if mlx_info is not None else "torch")
+        if error and not error.startswith("ModuleNotFoundError"):
+            detail = f"torch failed to import ({error}); only the heuristic backend can run."
+        elif mlx_info is None:
             detail = "torch is not installed; only the heuristic backend can run."
-            hint = install_hint("torch")
         else:
             detail = (
                 "No accelerated backend available: mlx / mlx-lm and torch are both "
                 "absent; only the heuristic backend can run."
             )
-            hint = install_hint("mlx")
-        return Check("inference", title, "warn", detail, hint)
+        return Check("inference", title, "warn", mlx_note + detail, hint)
 
     if not _module_present("transformers"):
         return Check(
             "inference",
             title,
             "warn",
-            "torch is installed but transformers is missing; the HuggingFace backbone cannot load.",
+            mlx_note + "torch is installed but transformers is missing; the HuggingFace backbone "
+            "cannot load.",
             install_hint("torch"),
         )
 
@@ -207,19 +228,27 @@ def _check_inference_backend() -> Check:
         )
 
     if mlx_info is not None:
+        if torch_info["mps"]:
+            return Check(
+                "inference",
+                title,
+                "ok",
+                mlx_note + "PyTorch backend is available on Apple Silicon via MPS.",
+                install_hint("mlx"),
+            )
         return Check(
             "inference",
             title,
-            "ok",
-            "MLX is not installed; the PyTorch backend is available on Apple Silicon.",
-            install_hint("mlx"),
+            "warn",
+            mlx_note + CPU_ONLY_DETAIL,
+            CPU_ONLY_HINT,
         )
-    return Check("inference", title, "warn", CPU_ONLY_DETAIL)
+    return Check("inference", title, "warn", CPU_ONLY_DETAIL, CPU_ONLY_HINT)
 
 
 def _check_server_packages() -> Check:
     """Check the server extra required by ``kev serve`` and the GUI."""
-    missing = [name for name in ("fastapi", "uvicorn") if not _module_present(name)]
+    missing = [name for name in SERVER_PACKAGES if not _module_present(name)]
     if missing:
         return Check(
             "server",
@@ -232,7 +261,7 @@ def _check_server_packages() -> Check:
         "server",
         "Server packages",
         "ok",
-        "fastapi and uvicorn are installed.",
+        f"{', '.join(SERVER_PACKAGES)} are installed.",
     )
 
 
@@ -294,14 +323,24 @@ def _check_hook() -> Check:
     return Check("hook", title, check_status, f"{prefix} {message}".strip(), summary.get("hint"))
 
 
+def _url_host(host: str) -> str:
+    """Bracket IPv6 literals so they can be embedded in a URL authority."""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
+
+
 def _probe_health(host: str, port: int) -> dict[str, Any] | None:
     """Return the decoded ``/v1/kev/health`` payload, or ``None`` when unreachable."""
-    url = f"http://{paths.normalize_probe_host(host)}:{port}/v1/kev/health"
+    probe_host = _url_host(paths.normalize_probe_host(host))
+    url = f"http://{probe_host}:{port}/v1/kev/health"
     request = urllib.request.Request(
         url, headers={"User-Agent": f"CommandKev-Doctor/{__version__}"}
     )
+    # Loopback probes must not be routed through HTTP(S)_PROXY.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT_S) as response:
+        with opener.open(request, timeout=PROBE_TIMEOUT_S) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception:
         return None
@@ -310,12 +349,19 @@ def _probe_health(host: str, port: int) -> dict[str, Any] | None:
 
 def _port_is_free(host: str, port: int) -> bool:
     """Return whether a listener can bind ``host:port`` right now."""
+    probe_host = paths.normalize_probe_host(host)
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind((paths.normalize_probe_host(host), port))
+        addresses = socket.getaddrinfo(probe_host, port, type=socket.SOCK_STREAM)
     except OSError:
         return False
-    return True
+    for family, socktype, proto, _canonname, sockaddr in addresses:
+        try:
+            with socket.socket(family, socktype, proto) as sock:
+                sock.bind(sockaddr)
+        except OSError:
+            continue
+        return True
+    return False
 
 
 def _check_port_and_server(host: str, port: int) -> Check:
