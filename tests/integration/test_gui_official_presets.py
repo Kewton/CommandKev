@@ -345,7 +345,7 @@ def test_pull_returns_job_dict_and_builds_cli_argv(
 
 
 def test_duplicate_pull_conflicts_and_unknown_is_404(
-    pull_rig: Iterator[tuple[TestClient, RecordingJobManager, Path]], official
+    pull_rig: tuple[TestClient, RecordingJobManager, Path], official
 ) -> None:
     client, jobs, _ = pull_rig
     assert client.post(f"/ui/api/official-presets/{official.name}/pull").status_code == 202
@@ -357,7 +357,7 @@ def test_duplicate_pull_conflicts_and_unknown_is_404(
 
 @pytest.mark.parametrize("state", ["succeeded", "failed"])
 def test_pull_can_restart_after_finished_job(
-    pull_rig: Iterator[tuple[TestClient, RecordingJobManager, Path]], official, state: str
+    pull_rig: tuple[TestClient, RecordingJobManager, Path], official, state: str
 ) -> None:
     client, jobs, _ = pull_rig
     assert client.post(f"/ui/api/official-presets/{official.name}/pull").status_code == 202
