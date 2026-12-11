@@ -505,12 +505,15 @@ const ModelsView = {
     }
     const rows = items.map((p) => {
       const pulling = this.officialPulling(p.name);
+      const isServing = store.serving?.model_id === p.model_id;
+      const disabled = isServing || Boolean(store.serving?.switching);
       return h("tr", {},
-        h("td", {}, h("code", {}, p.name), h("div", { class: "note" }, p.backbone_id ?? "")),
+        h("td", {}, h("code", {}, p.name)),
+        h("td", {}, p.backbone_id ?? ""),
         h("td", {}, p.description ?? ""),
         h("td", {}, p.downloaded ? badge(t("取得済み"), "ok") : badge(t("未取得"), "")),
         h("td", {}, p.downloaded
-          ? h("button", { onclick: () => this.serveOfficial(p) }, t("Serve"))
+          ? h("button", { disabled, title: isServing ? t("既に推論中です") : undefined, onclick: () => this.serveOfficial(p) }, t("Serve"))
           : pulling
             ? badge(t("Pull 中"), "warn")
             : h("button", { class: "primary", onclick: () => this.pullOfficial(p) }, t("Pull"))),

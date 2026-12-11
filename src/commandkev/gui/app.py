@@ -255,7 +255,7 @@ def create_gui_router(
         return {"name": name, "yaml": path.read_text(encoding="utf-8")}
 
     @router.get("/official-presets")
-    async def get_official_presets() -> list[dict[str, Any]]:
+    def get_official_presets() -> list[dict[str, Any]]:
         return service.list_official_presets()
 
     @router.post("/official-presets/{name}/pull", status_code=202)

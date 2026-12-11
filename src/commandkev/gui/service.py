@@ -258,25 +258,26 @@ class GuiService:
             raise NotFoundError(str(exc)) from exc
         if self.ws.presets_cache_dir is None:
             raise ConflictError("No preset cache directory configured; cannot pull")
-        active = any(
-            job.get("state") in ("queued", "running")
-            and (job.get("target") or {}).get("preset") == spec.name
-            for job in self.jobs.list_jobs()
-        )
-        if active:
-            raise ConflictError(f"Preset '{spec.name}' is already being pulled")
-        return self.jobs.submit(
-            kind="preset.pull",
-            title=f"Pull official preset '{spec.name}'",
-            steps=[
-                JobStep(
-                    "pull",
-                    ["pull", spec.name, "--cache-dir", str(self.ws.presets_cache_dir)],
-                )
-            ],
-            exclusive=False,
-            target={"preset": spec.name},
-        )
+        with self._lock:
+            active = any(
+                job.get("state") in ("queued", "running")
+                and (job.get("target") or {}).get("preset") == spec.name
+                for job in self.jobs.list_jobs()
+            )
+            if active:
+                raise ConflictError(f"Preset '{spec.name}' is already being pulled")
+            return self.jobs.submit(
+                kind="preset.pull",
+                title=f"Pull official preset '{spec.name}'",
+                steps=[
+                    JobStep(
+                        "pull",
+                        ["pull", spec.name, "--cache-dir", str(self.ws.presets_cache_dir)],
+                    )
+                ],
+                exclusive=False,
+                target={"preset": spec.name},
+            )
 
     # ------------------------------------------------------------------ models
 

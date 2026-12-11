@@ -68,7 +68,10 @@ def serve_config_for_model(
         backbone = BackboneConfig(
             kind="dummy" if backbone_id.startswith("dummy") else "auto",
             backbone_id=backbone_id,
-            hidden_size=int(meta.get("backbone_hidden_size") or 64),
+            hidden_size=int(
+                meta.get("backbone_hidden_size")
+                or (preset_spec.backbone_hidden_size if preset_spec is not None else 64)
+            ),
             **backbone_updates,
         )
         adapter = AdapterConfig.model_validate(meta.get("adapter_config") or {})
