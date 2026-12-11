@@ -14,10 +14,12 @@ import json
 import os
 import sys
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .config import BackboneConfig, ServeConfig
 from .schemas import AdapterConfig
 
@@ -181,13 +183,30 @@ def _is_verified_preset_dir(preset_dir: Path, spec: PresetSpec) -> tuple[Path, P
     return weights, meta
 
 
+def find_verified_preset(
+    name_or_spec: str | PresetSpec, search_dirs: Sequence[Path]
+) -> Path | None:
+    """Return the first preset directory under ``search_dirs`` that verifies by SHA-256.
+
+    ``search_dirs`` are preset roots (the same shape ``artifacts/presets`` and
+    ``~/.cache/commandkev/presets`` have); the first root holding a verified copy of
+    ``<root>/<full_id>`` wins. Returns ``None`` when no candidate verifies.
+    """
+    spec = lookup_preset(name_or_spec) if isinstance(name_or_spec, str) else name_or_spec
+    for root in search_dirs:
+        candidate = Path(root).expanduser() / spec.full_id
+        if _is_verified_preset_dir(candidate, spec) is not None:
+            return candidate
+    return None
+
+
 def _download_verified(
     url: str, dest: Path, expected_sha256: str, *, timeout_s: float = 60.0
 ) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
     hasher = hashlib.sha256()
-    req = urllib.request.Request(url, headers={"User-Agent": "CommandKev-AutoPull/0.2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": f"CommandKev-AutoPull/{__version__}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp.open("wb") as out:
             for chunk in iter(lambda: resp.read(65536), b""):
