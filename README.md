@@ -3,13 +3,72 @@
 [![CI](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml/badge.svg)](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
-[![Release v0.2.0](https://img.shields.io/github/v/release/Kewton/CommandKev)](https://github.com/Kewton/CommandKev/releases)
+[![Latest release](https://img.shields.io/github/v/release/Kewton/CommandKev)](https://github.com/Kewton/CommandKev/releases)
 
 **Local-First, Stateful System-1 Signal Sidecar** for autonomous coding agents ([`CommandAgent`](https://github.com/Kewton/CommandAgent), [`CommandInfer`](https://github.com/Kewton/CommandInfer)).
 
 CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspired Hierarchical Adapter** (see [Background & Lineage](#background--lineage)) (`token -> mid -> top`) over a frozen 0.6B backbone, it scores tool outputs in a single forward pass—**reversibly compressing 128 KB-scale tool outputs in ~42 ms without degrading Prefix Cache hit rate (96.36%) or SWE-bench Verified solve rate (45.8%), while cutting parallel GPU compute time (-7.2%), prefill time (-10.5%), peak inference RSS (-14.5%), and worst-case tail latency (-24.6%)**.
 
-### Feature Status (`v0.2.0`)
+---
+
+## Pick your route (30 seconds)
+
+Every route uses the same `kev` CLI and the default port `8081`.
+
+### Route A — Use it in Claude Code now (3 commands)
+
+```bash
+# Install (Apple Silicon MLX; Linux/CUDA/CPU: 'commandkev[torch,server]')
+uv tool install 'commandkev[mlx,server]'
+
+# Start the server, connect Claude Code, and verify
+kev up --preset qwen3-0.6b
+kev init claude-code
+kev status
+```
+
+- Route A runs in the default `--mode active`, so Post-Tool Guard v2 Soft Nudges are visible immediately. Tool output compression is for custom agent integrations (Route B).
+- The first run downloads the base model (~1.2 GB) plus the small verified head weights; give it a minute.
+- Before embedding CommandKev in a production agent, start with `--mode shadow` (log only) and review the output first.
+- `kev up` runs the server in the background; stop it with `kev down`. `kev doctor` checks the environment.
+
+### Route B — Embed it in your own AI agent
+
+PyPI installs do not include `examples/`, so start with the client:
+
+```python
+from commandkev.client import KevClient, append_nudge, selected_text
+
+kev = KevClient(session_id=task_id)          # reads COMMANDKEV_BASE_URL / COMMANDKEV_TIMEOUT
+res = kev.score_spans(
+    intent=intent,
+    raw_text=tool_output,
+    source_type="test_log",
+    token_budget=500,
+    tool_name="bash",
+    is_error=exit_code != 0,
+)
+observation = append_nudge(selected_text(res), res.advisory)   # compressed output + at most one nudge line
+```
+
+- Full guide (modes, thresholds, Fail-Open contract): [English](docs/agent_integration.en.md) / [日本語](docs/agent_integration.ja.md)
+- Repository-bundled sample loop: [`examples/agent_loop.py`](examples/agent_loop.py)
+- Move from `--mode shadow` to `active` after review: [Shadow Mode → active](docs/agent_integration.en.md#6-operations)
+
+### Route C — Explore data, training and inference in the local GUI
+
+```bash
+uv tool install 'commandkev[mlx,server]'   # Linux/CUDA/CPU: 'commandkev[torch,server]'
+kev gui
+```
+
+Open http://127.0.0.1:8081/ui/. The **Models** tab can pull official presets with one click (no `kev pull` needed). If the download is unavailable, the GUI falls back to the bundled config presets and can be pointed at another directory with `--configs-dir`.
+
+- Step-by-step tutorial: [English](docs/tutorial/gui.en.md) / [日本語](docs/tutorial/gui.ja.md)
+
+---
+
+## Feature Status
 
 | Component | Status | Verified Behavior |
 | :--- | :---: | :--- |
@@ -21,22 +80,16 @@ CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspi
 
 ---
 
-## 3-Minute Quickstart (Auto-Pull Official Preset)
+## Verify the server with curl
 
-Requires Python 3.11+ and [`uv`](https://docs.astral.sh/uv/). On first run, `kev serve --preset qwen3-0.6b` automatically downloads and SHA-256 verifies the 896 KB adapter/head weights from [GitHub Releases (`v0.1.2`)](https://github.com/Kewton/CommandKev/releases/tag/v0.1.2) into `~/.cache/commandkev/presets/` (see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
-
-```bash
-# 1. Install (Apple Silicon MLX, or replace `--extra mlx` with `--extra torch --extra train` on Linux/CUDA)
-uv sync --extra mlx --extra server
-
-# 2. Start the Fast Signal Lane server (auto-pulls verified qwen3-0.6b preset weights)
-uv run kev serve --preset qwen3-0.6b --port 18081
-```
-
-In a second terminal, score a noisy test log under a strict token budget:
+Preset head weights (~896 KB) are downloaded and SHA-256 verified from [GitHub Releases (`v0.1.2`)](https://github.com/Kewton/CommandKev/releases/tag/v0.1.2) into `~/.cache/commandkev/presets/`; the backbone is fetched from its upstream source on first use (see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
 
 ```bash
-curl -s http://127.0.0.1:18081/v1/kev/score_spans \
+kev up --preset qwen3-0.6b          # start in the background if it is not running yet
+
+curl -s http://127.0.0.1:8081/v1/kev/health
+
+curl -s http://127.0.0.1:8081/v1/kev/score_spans \
   -H 'Content-Type: application/json' \
   -d '{
     "session_id": "demo-1",
@@ -47,13 +100,15 @@ curl -s http://127.0.0.1:18081/v1/kev/score_spans \
       {"span_id": "s1", "text": "Traceback (most recent call last):\n  File \"src/calc.py\", line 42\nAssertionError: expected 0 got None", "source_type": "test_log", "protected": true, "token_count": 35}
     ]
   }' | python3 -m json.tool
+
+curl -s http://127.0.0.1:8081/v1/kev/metrics
 ```
 
-You can also pre-download or inspect official presets explicitly:
+Official presets can also be downloaded or inspected explicitly:
 
 ```bash
-uv run kev pull --list
-uv run kev pull qwen3-0.6b
+kev pull --list
+kev pull qwen3-0.6b
 ```
 
 ---
@@ -91,19 +146,23 @@ Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B
 
 ---
 
-## Installation (`uv`)
+## Installation
 
-Requires Python 3.11+.
+Requires Python 3.11+. Extra names match [`pyproject.toml`](pyproject.toml).
 
 ```bash
-# Apple Silicon (MLX + PyTorch CPU parity + FastAPI server + dev tools)
-uv sync --extra mlx --extra torch --extra server --extra dev
+# Install as a CLI (Apple Silicon: MLX + FastAPI server)
+uv tool install 'commandkev[mlx,server]'
 
-# NVIDIA GPU (PyTorch CUDA + FastAPI server)
-uv sync --extra torch --extra server
+# Linux / Windows (NVIDIA CUDA or CPU): PyTorch + transformers + FastAPI server
+uv tool install 'commandkev[torch,server]'
+```
 
-# Optional HuggingFace backbone support (`Qwen/Qwen3-0.6B`, etc.)
-uv sync --extra torch --extra train
+For development inside a checkout, sync the extras instead (`torch` already includes `transformers`):
+
+```bash
+uv sync --extra mlx --extra torch --extra server --extra dev   # Apple Silicon
+uv sync --extra torch --extra server --extra dev               # Linux / Windows
 ```
 
 ---
@@ -229,7 +288,7 @@ Every `.safetensors` artifact is saved atomically alongside `<stem>.head_meta.js
 
 ## CommandInfer Integration & Google Colab Training
 
-- **AI Agent Integration (Startup)**: See [docs/agent_integration.en.md](docs/agent_integration.en.md) ([日本語](docs/agent_integration.ja.md)) for the 5-minute quickstart, the dependency-free Fail-Open Python client (`commandkev.client`), the LLM-free sample loop (`examples/agent_loop.py`) and Claude Code hooks (`examples/claude_code_hooks/`).
+- **AI Agent Integration (Startup)**: See [docs/agent_integration.en.md](docs/agent_integration.en.md) ([日本語](docs/agent_integration.ja.md)) for the 5-minute quickstart, the Fail-Open Python client (`commandkev.client`: standard-library HTTP, `pydantic` schema validation), the LLM-free sample loop (`examples/agent_loop.py`) and Claude Code hooks (`examples/claude_code_hooks/`).
 - **CommandInfer Integration**: See [docs/commandinfer_integration.md](docs/commandinfer_integration.md) for the 3-file integration guide (FastAPI sub-router mount with shared `asyncio.Semaphore` and sidecar launch for `CommandInfer`).
 - **Google Colab Training & MLX Weight Transfer**: See [docs/colab_training.md](docs/colab_training.md) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
 

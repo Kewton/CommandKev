@@ -4,14 +4,25 @@
 
 CommandKev（`/v1/kev/*`）を任意の AI コーディングエージェントに組み込むための手順です。HTTP を呼べるエージェントであれば、言語やフレームワークを問わず組み込めます。
 
-- 5 分クイックスタート：サーバーを起動 → `curl` で確認 → サンプルのエージェントループを実行
-- Python クライアント `commandkev.client`：標準ライブラリだけで動き、サーバーが落ちていてもエージェントを止めない（Fail-Open）
-- Claude Code のフック連携：`examples/claude_code_hooks/`
-- 運用：Shadow Mode → `active`、`/metrics` での観測、閾値の調整
+- 5 分クイックスタート：PyPI からインストール → `kev up` で起動 → `curl` / `kev status` で確認
+- Python クライアント `commandkev.client`：HTTP 通信は標準ライブラリのみ、スキーマ検証に `pydantic` を使用。サーバーが落ちていてもエージェントを止めない（Fail-Open）
+- Claude Code のフック連携：`kev init claude-code`（推奨）または `examples/claude_code_hooks/` の手動セットアップ
+- 運用：Shadow Mode → `active`、`GET /v1/kev/metrics` での観測、閾値の調整
 
 CommandInfer へ組み込む場合は [CommandInfer 統合ガイド](commandinfer_integration.md) も参照してください。
 
 GUI の使い方（データ作成・学習・推論の確認）は [GUI チュートリアル](tutorial/gui.ja.md) を参照してください。
+
+---
+
+## 0. `active` と `shadow` の使い分け
+
+| モード | 目的 | 挙動 |
+| :--- | :--- | :--- |
+| `active`（既定） | 個人利用で動作をすぐ体感したい | ツール出力の圧縮と Guard v2 の Soft Nudge が有効。本番エージェントでも使える |
+| `shadow` | 本番エージェントへ組み込む前の安全性確認 | 圧縮・Nudge・ブロックを行わず、サーバーログに「本来ならどうするか」だけを記録する |
+
+まず `active` で動作を確認し、本番導入前は `shadow` で実トラフィックの誤検知と遅延を確認してから `active` に切り替えます。
 
 ---
 
@@ -77,18 +88,27 @@ GUI の使い方（データ作成・学習・推論の確認）は [GUI チュ�
 ### 3-1. インストールと起動
 
 ```bash
-git clone https://github.com/Kewton/CommandKev.git && cd CommandKev
-uv sync --extra mlx --extra server          # NVIDIA / CPU の場合は --extra torch --extra server
+# インストール（Apple Silicon は MLX。Linux/CUDA/CPU は 'commandkev[torch,server]'）
+uv tool install 'commandkev[mlx,server]'
 
-# 公式プリセット（初回は GitHub Releases から自動ダウンロードし SHA-256 を検証）
-uv run kev serve --preset qwen3-0.6b --mode shadow     # 本番導入の最初はこちら
+# バックグラウンドで起動（初回はプリセットとベースモデル ~1.2 GB をダウンロード）
+kev up --preset qwen3-0.6b --mode shadow     # 本番導入の最初はこちら
+kev status                                   # 状態・遅延・圧縮率を確認
+kev down                                     # 停止
+
 # Soft Nudge を実際に受け取って試すときは active で起動
-uv run kev serve --preset qwen3-0.6b --mode active
-# モデルなし（ヒューリスティック）でも API と Guard v2 の流れは試せる
-uv run kev serve
+kev up --preset qwen3-0.6b --mode active
+kev status
 ```
 
-既定のポートは `8081` です。GUI（`kev gui`）も同じ `/v1/kev/*` を提供するため、GUI で選んだモデルにそのまま接続することもできます。
+フォアグラウンドで動かしたい場合は `kev serve` を使います（`kev up` はこれをバックグラウンドで起動します）。
+
+```bash
+kev serve --preset qwen3-0.6b --mode shadow     # 既定ポート 8081
+kev serve                                        # モデルなし（ヒューリスティック）でも API と Guard v2 は試せる
+```
+
+既定のポートは `8081` です。`kev up` / `kev status` / `kev down` はポート単位で状態を管理します。GUI（`kev gui`）も同じ `/v1/kev/*` を提供するため、GUI で選んだモデルにそのまま接続することもできます。
 
 ### 3-2. `curl` で確認
 
@@ -114,6 +134,8 @@ uv run python examples/agent_loop.py --pre-guard          # Pre-Tool /guard も�
 COMMANDKEV_BASE_URL=http://127.0.0.1:8082 uv run python examples/agent_loop.py --json
 ```
 
+`examples/agent_loop.py` はリポジトリ同梱のサンプルです（PyPI パッケージには含まれません）。`COMMANDKEV_BASE_URL` はポートを変えた場合の例として `8082` を使っています。
+
 LLM を使わず、台本どおりのツール呼び出しを再生します。`active` モードでは次のような Soft Nudge が表示されます。
 
 ```text
@@ -128,6 +150,8 @@ LLM を使わず、台本どおりのツール呼び出しを再生します。`
 ---
 
 ## 4. Python クライアント（`commandkev.client`）
+
+HTTP 通信は標準ライブラリ（`urllib.request`）のみ、リクエスト/レスポンスのスキーマ検証に `pydantic` を使います。`pydantic` は `commandkev` 本体の依存関係に含まれます。
 
 ```python
 from commandkev.client import KevClient, append_nudge, selected_text
@@ -199,9 +223,27 @@ Fail-Open になった応答は `fallback_used=True` で、`fallback_reason` に
 
 ## 5. Claude Code のフック連携
 
-`examples/claude_code_hooks/` に、Claude Code のフックから CommandKev を呼び出す例があります（標準ライブラリだけで動作し、Fail-Open）。
+`kev init claude-code` で、同梱のフックスクリプト（標準ライブラリのみ、Fail-Open）をインストールし、Claude Code の設定にマージできます。手動でセットアップする場合は「5-2. 手動で行う場合」を参照してください。
 
-### 5-1. 導入
+### 5-1. 推奨: `kev init claude-code`
+
+```bash
+kev init claude-code               # .claude/settings.local.json と .claude/hooks/kev_hook.py
+kev init claude-code --shared      # .claude/settings.json（共有・VCS 管理）に書き込む
+kev init claude-code --scope user  # ~/.claude/settings.json（全プロジェクト）
+kev init claude-code --uninstall   # CommandKev のフックだけを削除
+```
+
+- 既存の `settings*.json` は保持したままマージし、再実行しても重複しません。`--uninstall` は CommandKev のエントリだけを削除します。
+- `--dry-run` で差分だけを確認、`--backup` で書き込み前にバックアップできます。
+- 既定は Post-Tool（`PostToolUse` / `PostToolUseFailure`）のみで、Guard v2 の 1 行 Soft Nudge を `additionalContext` として渡します。ツール出力そのものは圧縮しません（圧縮は `/score_spans`、Route B）。
+- 実行前の `/guard` も試す場合は `--pre-guard`（Experimental）を付けます。`shadow` モードのサーバーはブロックしません。
+
+インストール後は `kev status` か `kev doctor` でフックの状態を確認できます。
+
+### 5-2. 手動で行う場合
+
+`examples/claude_code_hooks/` に、Claude Code のフックから CommandKev を呼び出す例があります（標準ライブラリだけで動作し、Fail-Open）。
 
 ```bash
 mkdir -p .claude/hooks
@@ -220,7 +262,7 @@ Guard v2 が `recommended_nudge` を返したときだけ、それを `additiona
 
 `settings.pretool.example.json`（任意・Experimental）は、`PreToolUse` で Bash / Edit / Write の実行前に `/guard` を呼びます。サーバーが `blocked=true` を返したときだけ `permissionDecision: "deny"` で実行を止めます。`shadow` モードのサーバーは止めないので、最初は shadow で記録だけ取ってください。
 
-### 5-2. 環境変数
+### 5-3. 環境変数
 
 | 変数 | 既定値 | 説明 |
 | :--- | :--- | :--- |
@@ -229,7 +271,7 @@ Guard v2 が `recommended_nudge` を返したときだけ、それを `additiona
 | `COMMANDKEV_ALLOWED_SCOPE` | なし | `pre` で `/guard` に渡す許可範囲（カンマ区切り） |
 | `COMMANDKEV_HOOK_LOG` | なし | 指定したファイルに、フックの呼び出しを 1 行ずつ JSON で追記（デバッグ用） |
 
-### 5-3. 注意
+### 5-4. 注意
 
 - サーバーが止まっている、タイムアウトした、入力が想定外の形式だった、などの場合、フックは **何も出力せず終了コード 0** で終わります。Claude Code の動作を止めることはありません。
 - Bash の「読み取りのみのコマンド」（`ls`、`cat`、`grep`、`git status` など）は、簡易な判定で `read_only` として記録します。リダイレクト（`>`）や `sed -i` を含むコマンドは読み取りのみとは見なしません。
@@ -243,7 +285,7 @@ Guard v2 が `recommended_nudge` を返したときだけ、それを `additiona
 
 1. **Shadow Mode で起動**（`--mode shadow`）。圧縮は行わず（全スパンを `selected=True` で返す）、Guard v2 の Nudge も返しません。ブロックもしません。サーバーログに「本来ならどうしていたか」（`would_keep_span_ids`、`would_block`、shadow advisory）が記録されます。
 2. **観測**：`GET /v1/kev/metrics` とサーバーログで、遅延（`kev_latency_p95_ms`）、Fail-Open の回数（`kev_fallbacks`）、圧縮率（`tokens_out / tokens_in`）、advisory の発火回数（`advisory_semantic_repeat` / `advisory_stagnation`）を確認します。
-3. **`active` に切り替え**：問題がなければ `--mode active` で再起動します。Pre-Tool `/guard` を使う場合は、誤ってブロックする率を別途確認してから有効にしてください。
+3. **`active` に切り替え**：問題がなければ `kev down` で停止し、`kev up --preset qwen3-0.6b --mode active` で再起動します。Pre-Tool `/guard` を使う場合は、誤ってブロックする率を別途確認してから有効にしてください。
 
 ### 6-2. `/metrics` の主な項目
 
@@ -279,11 +321,16 @@ Guard v2 が `recommended_nudge` を返したときだけ、それを `additiona
 
 ## 7. トラブルシューティング
 
+まず `kev doctor` を実行してください。Python・推論バックエンド（MLX / torch）・`server` extra・プリセット・ポート・Claude Code フックの状態を確認できます（ネットワーク確認は `kev doctor --online`）。
+
 | 症状 | 確認すること |
 | :--- | :--- |
-| `fallback_reason` が `client_connection_error` | サーバーが起動しているか、`COMMANDKEV_BASE_URL` とポートが正しいか |
+| `fallback_reason` が `client_connection_error` | サーバーが起動しているか、`COMMANDKEV_BASE_URL` とポートが正しいか。`kev status` で状態を確認 |
 | `fallback_reason` が `client_timeout` | 初回のモデル読み込み中ではないか、`COMMANDKEV_TIMEOUT` が短すぎないか |
+| 初回の起動・推論がとても遅い | ベースモデル（qwen3-0.6b で約 1.2 GB）を初回ダウンロードしている。`kev logs -f` で進捗を確認 |
+| CPU のみの環境で毎回 Fail-Open になる | 既定の `timeout_ms=300` を超えている。`kev serve --backend heuristic` にするか、serve 設定の `timeout_ms` を上げる。`kev doctor` の CPU のみ警告を確認 |
+| Linux で `torch` / `transformers` が見つからない | `commandkev[torch,server]` をインストールする（`torch` extra に `transformers` が含まれる） |
 | Nudge がまったく返らない | サーバーが `active` モードか（`/health` の `mode`）、毎回同じ `session_id` を渡しているか、`tool_name` / `is_error` を渡しているか |
 | すべてのスパンが選ばれ、圧縮されない | Shadow Mode になっていないか、`token_budget` が大きすぎないか |
 | `/guard` が頻繁に BLOCK する | Experimental 機能です。Shadow Mode で記録だけ取るか、`/guard` を使わない構成にしてください |
-| Claude Code で何も起きない | `COMMANDKEV_HOOK_LOG` を設定して、フックが呼ばれているか、どのイベントとして記録されたかを確認 |
+| Claude Code で何も起きない | `kev status` / `kev doctor` でフック状態を確認。`COMMANDKEV_HOOK_LOG` を設定して、フックが呼ばれているか、どのイベントとして記録されたかを確認 |

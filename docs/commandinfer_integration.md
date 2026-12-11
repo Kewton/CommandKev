@@ -40,7 +40,7 @@ kev_cfg = load_serve_config("configs/kev_serve.yaml")
 kev_backend = _build_serving_backend(kev_cfg)
 kev_engine = CommandKevEngine(kev_cfg, backend=kev_backend, gpu_semaphore=gpu_semaphore)
 
-# 1行で /v1/kev/{score_spans, guard, sessions/{id}/events, sessions/{id}, health} をマウント
+# 1行で /v1/kev/{score_spans, guard, sessions/{id}/events, sessions/{id}, health, metrics} をマウント
 app.include_router(create_kev_router(kev_engine, gpu_semaphore=gpu_semaphore))
 
 # Heavy Lane 側（例: /v1/chat/completions）も同一セマフォを使用:
@@ -64,10 +64,13 @@ weights_path: "artifacts/kev/model.safetensors"
 extra_head_paths: {}     # 例: { "test_log": "artifacts/kev/test_log.safetensors" }
 
 backbone:
-  kind: "dummy"          # 実運用モデル時は "huggingface" + "Qwen/Qwen3-0.6B"
-  backbone_id: "dummy-hash-64"
-  hidden_size: 64
-  max_tokens: 256
+  kind: "auto"           # Apple Silicon は mlx、NVIDIA は torch を自動選択
+  backbone_id: "Qwen/Qwen3-0.6B-Base"
+  hidden_size: 1024
+  max_tokens: 128
+  truncation_strategy: head_tail
+  micro_batch_size: 24
+  device: auto
 
 adapter:
   hidden_size: 64
@@ -79,6 +82,8 @@ adapter:
   encoder_layers_per_level: [1, 1]
   max_position_embeddings: 256
 ```
+
+> 公式プリセット `qwen3-0.6b`（`Qwen/Qwen3-0.6B-Base`）の設定例は `configs/serve_qwen3_0.6b.yaml` にあります。学習済み重みを自前で用意する場合は `weights_path` を、公式プリセットを使う場合は `kev pull qwen3-0.6b` で SHA-256 検証済みの重みを取得してから `weights_path` にそのパスを指定します。
 
 ---
 
@@ -93,6 +98,9 @@ adapter:
 ```bash
 if is_truthy "${ENABLE_COMMANDKEV:-false}"; then
   log "Starting CommandKev Fast Signal Lane on 127.0.0.1:${KEV_PORT:-8081} (mode=${KEV_MODE:-shadow})"
+  # 公式プリセットを使う場合（初回に SHA-256 検証つきで自動ダウンロード）
+  #   kev serve --preset qwen3-0.6b --mode "${KEV_MODE:-shadow}" --host 127.0.0.1 --port "${KEV_PORT:-8081}" &
+  # 自前の重みを使う場合
   kev serve \
     --config "${KEV_CONFIG:-/workspace/kev/serve_default.yaml}" \
     --weights "${KEV_WEIGHTS:-/workspace/kev/model.safetensors}" \

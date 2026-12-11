@@ -66,6 +66,8 @@ Main options:
 | `--configs-dir` | `./configs` | Location of training config presets (YAML) |
 | `--allow-host` | none | Extra accepted `Host` header (repeatable; see [section 10](#10-security-notes)) |
 
+**Official presets**: instead of `kev pull`, press **Pull** in the **Official presets** panel of the **Models** tab to download one (SHA-256 verified). Training config presets (YAML) use `./configs` unless `--configs-dir` is given; when that directory does not exist, the package-bundled presets are used.
+
 **Language**: switch between "日本語 / EN" in the top-right menu. The first visit follows the browser language.
 
 ![Right after start](assets/en/01-start.png)
