@@ -38,3 +38,71 @@ jobs:
 
       - name: Run unit and integration tests
         run: uv run pytest -v tests/unit tests/integration
+
+  wheel:
+    name: Wheel build & contents
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install "3.12"
+
+      - name: Build distributions
+        run: uv build
+
+      - name: Verify wheel contents
+        run: |
+          uv run --no-project --python "3.12" python - <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+
+          dist = pathlib.Path("dist")
+          wheels = sorted(dist.glob("commandkev-*.whl"))
+          sdists = sorted(dist.glob("commandkev-*.tar.gz"))
+          if len(wheels) != 1:
+              sys.exit(f"expected one wheel, found {[w.name for w in wheels]}")
+          if len(sdists) != 1:
+              sys.exit(f"expected one sdist, found {[s.name for s in sdists]}")
+
+          with zipfile.ZipFile(wheels[0]) as archive:
+              names = archive.namelist()
+
+          required = [
+              "commandkev/gui/static/index.html",
+              "commandkev/gui/static/app.js",
+              "commandkev/gui/static/style.css",
+          ]
+          missing = [name for name in required if name not in names]
+          if missing:
+              sys.exit(f"wheel is missing bundled static files: {missing}")
+
+          configs = [
+              name
+              for name in names
+              if name.startswith("commandkev/resources/configs/") and name.endswith(".yaml")
+          ]
+          if not configs:
+              sys.exit("wheel is missing commandkev/resources/configs/*.yaml")
+
+          forbidden = []
+          for name in names:
+              if "/workspace/" in f"/{name}":
+                  forbidden.append(name)
+              elif name.endswith((".safetensors", ".npz", ".jsonl")):
+                  forbidden.append(name)
+          if forbidden:
+              sys.exit(f"wheel contains forbidden artifacts: {forbidden}")
+
+          print(
+              f"wheel ok: {wheels[0].name} "
+              f"({len(configs)} configs, {len(required)} static files)"
+          )
+          PY

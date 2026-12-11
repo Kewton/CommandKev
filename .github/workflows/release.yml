@@ -1,0 +1,299 @@
+name: Release
+
+"on":
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  build:
+    name: Build & verify distributions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install "${{ env.PYTHON_VERSION }}"
+
+      - name: Verify version consistency
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          uv run --no-project --python "${{ env.PYTHON_VERSION }}" python - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+          import tomllib
+
+          root = pathlib.Path(".")
+          pyproject_version = tomllib.loads(
+              (root / "pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["version"]
+          init_path = root / "src" / "commandkev" / "__init__.py"
+          match = re.search(
+              r'^__version__\s*=\s*["\']([^"\']+)["\']',
+              init_path.read_text(encoding="utf-8"),
+              re.MULTILINE,
+          )
+          if match is None:
+              sys.exit(f"could not find __version__ in {init_path}")
+          package_version = match.group(1)
+
+          errors = []
+          if pyproject_version != package_version:
+              errors.append(
+                  "pyproject.toml version "
+                  f"{pyproject_version!r} != commandkev.__version__ {package_version!r}"
+              )
+
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          if event_name == "release":
+              if not tag:
+                  errors.append("release event did not provide a tag name")
+              elif not tag.startswith("v"):
+                  errors.append(f"release tag {tag!r} does not start with 'v'")
+              elif tag[1:] != pyproject_version:
+                  errors.append(
+                      f"release tag {tag!r} does not match version {pyproject_version!r}"
+                  )
+          else:
+              print(f"{event_name or 'workflow_dispatch'}: tag comparison skipped")
+
+          if errors:
+              for error in errors:
+                  print(f"ERROR: {error}", file=sys.stderr)
+              sys.exit(1)
+          print(f"versions consistent: {pyproject_version}")
+          PY
+
+      - name: Build distributions
+        run: uv build
+
+      - name: Verify wheel contents
+        run: |
+          uv run --no-project --python "${{ env.PYTHON_VERSION }}" python - <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+
+          dist = pathlib.Path("dist")
+          wheels = sorted(dist.glob("commandkev-*.whl"))
+          sdists = sorted(dist.glob("commandkev-*.tar.gz"))
+          if len(wheels) != 1:
+              sys.exit(f"expected one wheel, found {[w.name for w in wheels]}")
+          if len(sdists) != 1:
+              sys.exit(f"expected one sdist, found {[s.name for s in sdists]}")
+
+          with zipfile.ZipFile(wheels[0]) as archive:
+              names = archive.namelist()
+
+          required = [
+              "commandkev/gui/static/index.html",
+              "commandkev/gui/static/app.js",
+              "commandkev/gui/static/style.css",
+          ]
+          missing = [name for name in required if name not in names]
+          if missing:
+              sys.exit(f"wheel is missing bundled static files: {missing}")
+
+          configs = [
+              name
+              for name in names
+              if name.startswith("commandkev/resources/configs/") and name.endswith(".yaml")
+          ]
+          if not configs:
+              sys.exit("wheel is missing commandkev/resources/configs/*.yaml")
+
+          forbidden = []
+          for name in names:
+              if "/workspace/" in f"/{name}":
+                  forbidden.append(name)
+              elif name.endswith((".safetensors", ".npz", ".jsonl")):
+                  forbidden.append(name)
+          if forbidden:
+              sys.exit(f"wheel contains forbidden artifacts: {forbidden}")
+
+          print(
+              f"wheel ok: {wheels[0].name} "
+              f"({len(configs)} configs, {len(required)} static files)"
+          )
+          PY
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    name: Install wheel outside the repository
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        run: uv python install "${{ env.PYTHON_VERSION }}"
+
+      - name: Smoke test without extras
+        run: |
+          set -euo pipefail
+          wheels=("$PWD"/dist/commandkev-*.whl)
+          if [ "${#wheels[@]}" -ne 1 ] || [ ! -f "${wheels[0]}" ]; then
+              echo "expected exactly one wheel, found ${#wheels[@]}: ${wheels[*]}"
+              exit 1
+          fi
+          wheel="${wheels[0]}"
+          work="$RUNNER_TEMP/kev-smoke"
+          rm -rf "$work"
+          mkdir -p "$work"
+          uv venv --python "${{ env.PYTHON_VERSION }}" "$work/venv"
+          uv pip install --python "$work/venv/bin/python" "$wheel"
+
+          cd "$work"
+          "$work/venv/bin/kev" --help > /dev/null
+          "$work/venv/bin/kev" pull --list > /dev/null
+          "$work/venv/bin/python" - <<'PY'
+          import importlib.resources
+
+          files = importlib.resources.files("commandkev.resources.configs")
+          assert any(item.name.endswith(".yaml") for item in files.iterdir()), (
+              "no bundled YAML configs"
+          )
+          print("bundled configs present")
+          PY
+
+          set +e
+          "$work/venv/bin/kev" serve > serve.out 2> serve.err
+          code=$?
+          set -e
+          if [ "$code" -ne 1 ]; then
+              echo "kev serve exited $code, expected 1 without the server extra"
+              cat serve.err
+              exit 1
+          fi
+          if grep -q "Traceback (most recent call last)" serve.err; then
+              echo "kev serve raised a traceback without the server extra"
+              cat serve.err
+              exit 1
+          fi
+          if ! grep -qi "install" serve.err || ! grep -qi "server" serve.err; then
+              echo "kev serve did not tell the user how to install the server extra"
+              cat serve.err
+              exit 1
+          fi
+
+      - name: Smoke test with the server extra
+        run: |
+          set -euo pipefail
+          wheels=("$PWD"/dist/commandkev-*.whl)
+          if [ "${#wheels[@]}" -ne 1 ] || [ ! -f "${wheels[0]}" ]; then
+              echo "expected exactly one wheel, found ${#wheels[@]}: ${wheels[*]}"
+              exit 1
+          fi
+          wheel="${wheels[0]}"
+          work="$RUNNER_TEMP/kev-smoke"
+          uv pip install --python "$work/venv/bin/python" "${wheel}[server]"
+
+          cd "$work"
+          "$work/venv/bin/kev" serve --backend heuristic --host 127.0.0.1 --port 8137 \
+            > serve.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 30); do
+              if ! kill -0 "$server_pid" 2>/dev/null; then
+                  echo "kev serve exited before becoming healthy"
+                  cat serve.log
+                  exit 1
+              fi
+              if "$work/venv/bin/python" - <<'PY'
+          import sys
+          import urllib.request
+
+          try:
+              with urllib.request.urlopen("http://127.0.0.1:8137/v1/kev/health", timeout=1) as res:
+                  sys.exit(0 if res.status == 200 else 1)
+          except Exception:
+              sys.exit(1)
+          PY
+              then
+                  ready=1
+                  break
+              fi
+              sleep 1
+          done
+
+          if [ "$ready" -ne 1 ]; then
+              echo "GET /v1/kev/health did not return 200"
+              cat serve.log
+              exit 1
+          fi
+          kill "$server_pid"
+          wait "$server_pid" || true
+          echo "health endpoint returned 200"
+
+  publish-pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'release'
+    needs: smoke
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/commandkev
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch'
+    needs: smoke
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/commandkev
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Publish to TestPyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist
