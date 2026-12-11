@@ -1,0 +1,37 @@
+# .commandmate/verify.yaml -- v1
+# Mirrors the CI job in .github/workflows/ci.yml (lint-and-test): the same
+# extras (torch, train, server, dev), ruff check, ruff format --check, and
+# pytest over tests/unit and tests/integration. Every Issue worktree gets this
+# file. Change it only with the user's confirmation (docs/dev/team-harness.md).
+#
+# Differences from CI, all stricter or equivalent:
+#   - `uv sync --locked` refuses a stale uv.lock, so a dependency change must
+#     commit the regenerated lock file. The later gates use `--no-sync` so they
+#     run against exactly that environment.
+#   - scripts/ is linted as well as src/ and tests/.
+#
+# Not declared (decided when the team was set up):
+#   - tests/parity (needs MLX and PyTorch together; Apple Silicon only) and
+#     tests/training (long, needs training data). CI does not run them either.
+#     An Issue that changes adapter or head math names the parity run in its
+#     acceptance criteria instead.
+version: 1
+gates:
+  - id: uv-sync
+    command: "uv sync --locked --extra torch --extra train --extra server --extra dev"
+    timeoutSec: 1200
+  - id: ruff-check
+    command: "uv run --no-sync ruff check src tests scripts"
+    timeoutSec: 300
+  - id: ruff-format
+    command: "uv run --no-sync ruff format --check src tests scripts"
+    timeoutSec: 300
+  - id: pytest
+    command: "uv run --no-sync pytest -q tests/unit tests/integration"
+    timeoutSec: 1800
+options:
+  baseRef: main
+  skipInPrimaryCheckout: true
+  maxLogTailBytes: 8192
+  requireCommit: false
+  requireEnvClean: false

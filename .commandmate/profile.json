@@ -1,0 +1,14 @@
+{
+  "id": "python-commandkev",
+  "repository": "Kewton/CommandKev",
+  "base": "origin/main",
+  "branch_template": "feature/{number}-{slug}",
+  "worktree_template": "../{repo}-issue-{number}-{slug}",
+  "baseline": [
+    "uv sync --locked --extra torch --extra train --extra server --extra dev",
+    "uv run --no-sync ruff check src tests scripts",
+    "uv run --no-sync ruff format --check src tests scripts",
+    "uv run --no-sync pytest -q tests/unit tests/integration"
+  ],
+  "verified": false
+}
