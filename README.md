@@ -62,7 +62,7 @@ uv tool install 'commandkev[mlx,server]'   # Linux/CUDA/CPU: 'commandkev[torch,s
 kev gui
 ```
 
-Open http://127.0.0.1:8081/ui/. The **Models** tab can pull official presets with one click (no `kev pull` needed). If the download is unavailable, the GUI falls back to the bundled config presets and can be pointed at another directory with `--configs-dir`.
+Open http://127.0.0.1:8081/ui/. The **Models** tab can pull official presets with one click (no `kev pull` needed). Training config presets (YAML) use `./configs` when present, fall back to the package-bundled presets otherwise, and can be pointed at another directory with `--configs-dir`.
 
 - Step-by-step tutorial: [English](docs/tutorial/gui.en.md) / [日本語](docs/tutorial/gui.ja.md)
 

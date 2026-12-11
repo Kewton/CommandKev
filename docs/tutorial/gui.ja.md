@@ -63,7 +63,7 @@ uv run kev gui --model preset:qwen3-0.6b
 | `--backend` | `auto` | `--model` の推論バックエンド（`auto` / `mlx` / `torch`） |
 | `--mode` | `active` | `active` または `shadow`（[7 章](#7-推論を試す)を参照） |
 | `--presets-dir` | `./artifacts/presets`、なければ `kev pull` の保存先 | 読み取り専用プリセットの置き場所 |
-| `--configs-dir` | `./configs` | 学習設定プリセット（YAML）の置き場所 |
+| `--configs-dir` | `./configs`、なければパッケージ同梱プリセット | 学習設定プリセット（YAML）の置き場所 |
 | `--allow-host` | なし | 追加で許可する `Host` ヘッダー（複数指定可。[10 章](#10-安全上の注意)を参照） |
 
 **公式プリセットの取得**：`kev pull` を使わなくても、**モデル** タブの「公式プリセット」で **Pull** を押すと、1 クリックでダウンロードできます（SHA-256 を検証）。学習設定プリセット（YAML）は、`--configs-dir` を指定しなければカレントの `./configs` を使い、それが無い場合はパッケージ同梱のプリセットにフォールバックします。

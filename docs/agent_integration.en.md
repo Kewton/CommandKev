@@ -231,13 +231,14 @@ The API is plain JSON over HTTP. If you write your own client, keep the same Fai
 kev init claude-code               # .claude/settings.local.json and .claude/hooks/kev_hook.py
 kev init claude-code --shared      # write .claude/settings.json (shared, version-controlled)
 kev init claude-code --scope user  # ~/.claude/settings.json (all projects)
-kev init claude-code --uninstall   # remove only the CommandKev hook entries
+kev init claude-code --uninstall   # remove CommandKev entries and kev_hook.py
 ```
 
-- Existing `settings*.json` files are merged without dropping unrelated keys or hooks; re-running updates in place. `--uninstall` removes only CommandKev entries.
+- Existing `settings*.json` files are merged without dropping unrelated keys or hooks; re-running updates in place. `--uninstall` removes only CommandKev's settings entries and the installed `kev_hook.py`; other settings and hooks are preserved.
 - `--dry-run` shows the diff without writing; `--backup` backs up the settings file first.
 - By default only the Post-Tool hooks (`PostToolUse` / `PostToolUseFailure`) are installed; they pass Guard v2's one-line Soft Nudge as `additionalContext`. Tool output itself is not compressed (compression is `/score_spans`, Route B).
 - Add `--pre-guard` (Experimental) to also call pre-tool `/guard`. A `shadow` server never blocks.
+- The hook targets macOS / Linux (POSIX) only; Windows is not supported.
 
 After installing, check the hook state with `kev status` or `kev doctor`.
 
