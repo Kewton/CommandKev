@@ -240,6 +240,44 @@ def _cmd_eval(args: argparse.Namespace) -> dict[str, Any]:
     return summary
 
 
+def _serving_urls(host: str, port: int) -> tuple[str, str]:
+    """Return the API and docs URLs for the bound host/port (wildcard -> loopback)."""
+    host_for_url = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    if ":" in host_for_url:
+        host_for_url = f"[{host_for_url}]"
+    base = f"http://{host_for_url}:{port}"
+    return f"{base}/v1/kev", f"{base}/docs"
+
+
+def _print_serve_banner(
+    cfg: ServeConfig,
+    backend: Any,
+    preset_name: str | None,
+    host: str,
+    port: int,
+) -> None:
+    """Print the second banner stage (after the model is loaded, before binding)."""
+    backend_name = getattr(backend, "backend_name", cfg.backend)
+    api_url, docs_url = _serving_urls(host, port)
+    heuristic = backend_name == "heuristic"
+    lines = [
+        f"Backend:  {backend_name}",
+        f"Mode:     {cfg.mode}",
+        f"Preset:   {preset_name or 'none'}",
+        f"Backbone: {'none' if heuristic else cfg.backbone.backbone_id}",
+        f"API:      {api_url}",
+        f"Docs:     {docs_url}",
+    ]
+    print("\n".join(lines), file=sys.stderr, flush=True)
+    if heuristic:
+        print(
+            "モデル未ロードのヒューリスティックモードです。公式プリセットを使うには "
+            "`kev serve --preset qwen3-0.6b` を実行してください",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def _cmd_serve(args: argparse.Namespace) -> dict[str, Any]:
     require_dependency("uvicorn", purpose="'kev serve'", extra="server")
     require_dependency("fastapi", purpose="'kev serve'", extra="server")
@@ -271,9 +309,17 @@ def _cmd_serve(args: argparse.Namespace) -> dict[str, Any]:
         if updates:
             cfg = cfg.model_copy(update=updates)
 
+    if args.preset or args.weights:
+        print(
+            f"Loading backend / backbone (`{cfg.backbone.backbone_id}`) ...",
+            file=sys.stderr,
+            flush=True,
+        )
+
     backend = _build_serving_backend(cfg)
     engine = CommandKevEngine(cfg, backend=backend)
     app = create_app(cfg, engine=engine)
+    _print_serve_banner(cfg, backend, args.preset, args.host, args.port)
     uvicorn.run(app, host=args.host, port=args.port)
     return {"command": "serve", "host": args.host, "port": args.port, "preset": args.preset}
 
@@ -349,12 +395,15 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         updates["mode"] = args.mode
     cfg = cfg.model_copy(update=updates)
 
+    cache_dir = default_presets_cache_dir()
+    if args.presets_dir is not None:
+        presets_dirs: tuple[Path, ...] = (Path(args.presets_dir),)
+    else:
+        presets_dirs = (Path("artifacts/presets"), cache_dir)
     presets_dir = _default_dir(args.presets_dir, "artifacts/presets")
-    if presets_dir is None:
+    if presets_dir is None and cache_dir.is_dir():
         # Fall back to the `kev pull` / Auto-Pull cache so pulled presets show up in the GUI.
-        cache_dir = default_presets_cache_dir()
-        if cache_dir.is_dir():
-            presets_dir = str(cache_dir)
+        presets_dir = str(cache_dir)
     model_id = args.model
     if model_id and model_id.startswith("preset:") and args.presets_dir is None:
         try:
@@ -370,6 +419,8 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         args.workspace,
         configs_dir=_default_configs_dir(args.configs_dir),
         presets_dir=presets_dir,
+        presets_dirs=presets_dirs,
+        presets_cache_dir=cache_dir,
     )
     if model_id:
         # Fail fast on an unknown / incomplete model before binding the port.
@@ -782,6 +833,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cs.add_argument("--exclude-tasks-file", default=None)
 
+    # Wave 2 subcommands (doctor #31, daemon #32, init claude-code #33).
+    from . import daemon
+    from .doctor import cmd_doctor
+    from .doctor import register_subparser as register_doctor
+    from .integrations import claude_code
+
+    register_doctor(sub, common).set_defaults(doctor_handler=cmd_doctor)
+    daemon.register_subparsers(sub, common)
+    p_init = sub.add_parser("init", help="Install and manage agent integrations")
+    init_sub = p_init.add_subparsers(dest="init_target", required=True)
+    claude_code.register_subparser(init_sub, common)
+
     return parser
 
 
@@ -800,7 +863,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "corpus": _cmd_corpus,
     }
     try:
-        summary = handlers[args.subcommand](args)
+        handler = next(
+            (
+                getattr(args, attr)
+                for attr in ("daemon_handler", "doctor_handler", "init_handler")
+                if getattr(args, attr, None) is not None
+            ),
+            None,
+        )
+        summary = handler(args) if handler is not None else handlers[args.subcommand](args)
     except MissingDependencyError as exc:
         print(str(exc), file=sys.stderr)
         return 1
