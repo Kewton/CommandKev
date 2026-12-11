@@ -38,6 +38,7 @@ def test_default_state_dir_reads_environment_on_each_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_path_env(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     first = paths.default_state_dir()
     monkeypatch.setenv(paths.STATE_DIR_ENV, str(tmp_path / "later"))
     assert paths.default_state_dir() == tmp_path / "later"

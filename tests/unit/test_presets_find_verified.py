@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-import commandkev
 from commandkev import presets
 from commandkev.presets import PresetSpec, find_verified_preset
 
@@ -75,6 +74,14 @@ def test_find_verified_preset_returns_none_when_absent(tmp_path: Path) -> None:
     assert find_verified_preset(spec, [tmp_path / "corrupt", tmp_path / "missing"]) is None
 
 
+def test_find_verified_preset_rejects_tampered_meta(tmp_path: Path) -> None:
+    spec = _spec()
+    preset_dir = _write_preset(tmp_path / "cache", spec)
+    (preset_dir / "model.head_meta.json").write_bytes(b"tampered-meta")
+
+    assert find_verified_preset(spec, [tmp_path / "cache"]) is None
+
+
 def test_find_verified_preset_resolves_catalog_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -110,11 +117,11 @@ def test_auto_pull_user_agent_contains_package_version(
         return _FakeResponse(WEIGHTS)
 
     monkeypatch.setattr(presets.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(presets, "__version__", "9.9.9-test")
     dest = tmp_path / "model.safetensors"
 
     presets._download_verified("http://example.invalid/weights", dest, _sha256(WEIGHTS))
 
     assert dest.read_bytes() == WEIGHTS
     user_agent = captured["request"].get_header("User-agent")
-    assert user_agent is not None
-    assert commandkev.__version__ in user_agent
+    assert user_agent == "CommandKev-AutoPull/9.9.9-test"

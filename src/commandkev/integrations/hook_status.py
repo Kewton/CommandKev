@@ -114,11 +114,14 @@ def find_claude_code_hook_settings(project_dir: Path, home: Path | None = None) 
         home_dir / ".claude" / "settings.json",
     ]
     found: list[Path] = []
+    seen: set[Path] = set()
     for candidate in candidates:
-        if candidate in found:
+        resolved = candidate.expanduser().resolve()
+        if resolved in seen:
             continue
-        if _settings_contains_commandkev_hook(candidate):
-            found.append(candidate)
+        seen.add(resolved)
+        if _settings_contains_commandkev_hook(resolved):
+            found.append(resolved)
     return found
 
 
@@ -126,10 +129,14 @@ def _decode_hook_status(raw: Any) -> HookStatus | None:
     if not isinstance(raw, dict):
         return None
     schema_version = raw.get("schema_version")
-    if isinstance(schema_version, bool) or schema_version != HOOK_STATUS_SCHEMA_VERSION:
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != HOOK_STATUS_SCHEMA_VERSION
+    ):
         return None
     status = raw.get("status")
-    if status not in VALID_STATUSES:
+    if not isinstance(status, str) or status not in VALID_STATUSES:
         return None
     base_url = raw.get("base_url")
     updated_at = raw.get("updated_at")
@@ -159,7 +166,9 @@ def _settings_contains_commandkev_hook(path: Path) -> bool:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return _contains_commandkev_hook_command(data)
+    if not isinstance(data, dict):
+        return False
+    return _contains_commandkev_hook_command(data.get("hooks"))
 
 
 def _contains_commandkev_hook_command(node: Any) -> bool:
