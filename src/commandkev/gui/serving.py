@@ -37,6 +37,15 @@ def serve_config_for_model(
     if not weights.is_file():
         raise ConflictError(f"Model '{model_id}' has no trained weights yet")
 
+    preset_spec = None
+    if model_id.startswith(reg.PRESET_PREFIX):
+        from ..presets import PresetNotFoundError, lookup_preset
+
+        try:
+            preset_spec = lookup_preset(model_id)
+        except PresetNotFoundError:
+            preset_spec = None
+
     cfg_path = model_dir / "config.yaml"
     if cfg_path.is_file():
         train_cfg = load_train_config(cfg_path)
@@ -49,10 +58,18 @@ def serve_config_for_model(
         if not isinstance(meta, dict) or not meta.get("backbone_id"):
             raise RegistryError(f"Model '{model_id}' has no usable head_meta.json")
         backbone_id = str(meta["backbone_id"])
+        backbone_updates: dict[str, Any] = {}
+        if preset_spec is not None:
+            backbone_updates = {
+                "max_tokens": preset_spec.max_tokens,
+                "truncation_strategy": preset_spec.truncation_strategy,
+                "micro_batch_size": preset_spec.micro_batch_size,
+            }
         backbone = BackboneConfig(
             kind="dummy" if backbone_id.startswith("dummy") else "auto",
             backbone_id=backbone_id,
             hidden_size=int(meta.get("backbone_hidden_size") or 64),
+            **backbone_updates,
         )
         adapter = AdapterConfig.model_validate(meta.get("adapter_config") or {})
 
