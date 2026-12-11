@@ -28,5 +28,5 @@ uv run pytest -v
 
 - **Clean-room & License Hygiene**: Do not commit proprietary logs, raw datasets (`workspace/`), large binaries (`.safetensors`, `.npz`, `.jsonl`), or personal local paths (`/Users/...`).
 - **Fail-Open Safety**: Any change to `/v1/kev/*` serving paths must preserve strict Fail-Open behavior (`timeout_ms` -> `HeuristicBackend`) and zero breaking changes for callers.
-- **Cross-Backend Parity**: Adapter or head math changes must keep MLX and PyTorch inference outputs numerically consistent (`tests/unit/test_parity.py`).
+- **Cross-Backend Parity**: Adapter or head math changes must keep MLX and PyTorch inference outputs numerically consistent (`tests/parity/test_mlx_torch_parity.py`, `atol=1e-4`).
 - **License**: All contributions are licensed under the Apache License, Version 2.0.

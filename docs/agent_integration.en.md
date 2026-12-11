@@ -4,14 +4,25 @@ English | [日本語](agent_integration.ja.md)
 
 How to plug CommandKev (`/v1/kev/*`) into any AI coding agent. Any agent that can make HTTP calls can use it, whatever its language or framework.
 
-- 5-minute quickstart: start the server → check with `curl` → run the sample agent loop
-- Python client `commandkev.client`: standard library only; never stops your agent when the server is down (Fail-Open)
-- Claude Code hooks: `examples/claude_code_hooks/`
-- Operations: Shadow Mode → `active`, observing `/metrics`, tuning thresholds
+- 5-minute quickstart: install from PyPI → `kev up` to start → check with `curl` / `kev status`
+- Python client `commandkev.client`: standard-library HTTP only, `pydantic` for schema validation; never stops your agent when the server is down (Fail-Open)
+- Claude Code hooks: `kev init claude-code` (recommended) or the manual `examples/claude_code_hooks/` setup
+- Operations: Shadow Mode → `active`, observing `GET /v1/kev/metrics`, tuning thresholds
 
 For CommandInfer, see also the [CommandInfer integration guide](commandinfer_integration.md) (Japanese).
 
 For the GUI (creating data, training, trying inference), see the [GUI tutorial](tutorial/gui.en.md).
+
+---
+
+## 0. `active` vs `shadow`
+
+| Mode | Purpose | Behavior |
+| :--- | :--- | :--- |
+| `active` (default) | Personal use; try the behavior right away | Tool output compression and Guard v2 Soft Nudges are enabled. Usable in production agents too |
+| `shadow` | Safety check before embedding in a production agent | Nothing is compressed, nudged or blocked; the server only logs what it would have done |
+
+Start in `active` to see the behavior, then review false positives and latency in `shadow` on real traffic before switching a production agent to `active`.
 
 ---
 
@@ -77,18 +88,27 @@ Notes:
 ### 3-1. Install and start
 
 ```bash
-git clone https://github.com/Kewton/CommandKev.git && cd CommandKev
-uv sync --extra mlx --extra server          # NVIDIA / CPU: --extra torch --extra server
+# Install (Apple Silicon MLX; Linux/CUDA/CPU: 'commandkev[torch,server]')
+uv tool install 'commandkev[mlx,server]'
 
-# Official preset (first run downloads it from GitHub Releases and verifies SHA-256)
-uv run kev serve --preset qwen3-0.6b --mode shadow     # start production rollouts here
+# Start in the background (first run downloads the preset and the ~1.2 GB base model)
+kev up --preset qwen3-0.6b --mode shadow     # start production rollouts here
+kev status                                   # status, latency, compression
+kev down                                     # stop
+
 # Use active mode to actually receive Soft Nudges
-uv run kev serve --preset qwen3-0.6b --mode active
-# Without a model (heuristic backend) you can still try the API and the Guard v2 flow
-uv run kev serve
+kev up --preset qwen3-0.6b --mode active
+kev status
 ```
 
-The default port is `8081`. The GUI (`kev gui`) serves the same `/v1/kev/*`, so you can also connect to the model selected in the GUI.
+To run in the foreground, use `kev serve` (`kev up` starts it in the background):
+
+```bash
+kev serve --preset qwen3-0.6b --mode shadow     # default port 8081
+kev serve                                        # without a model (heuristic) you can still try the API and the Guard v2 flow
+```
+
+The default port is `8081`. `kev up` / `kev status` / `kev down` track state per port. The GUI (`kev gui`) serves the same `/v1/kev/*`, so you can also connect to the model selected in the GUI.
 
 ### 3-2. Check with `curl`
 
@@ -114,6 +134,8 @@ uv run python examples/agent_loop.py --pre-guard          # also call pre-tool /
 COMMANDKEV_BASE_URL=http://127.0.0.1:8082 uv run python examples/agent_loop.py --json
 ```
 
+`examples/agent_loop.py` is a repository-bundled sample (it is not part of the PyPI package). The `COMMANDKEV_BASE_URL` line uses `8082` as an example of changing the port.
+
 The loop replays scripted tool calls without an LLM. In `active` mode you will see Soft Nudges such as:
 
 ```text
@@ -128,6 +150,8 @@ With the server stopped, every call fails open and the loop still runs to comple
 ---
 
 ## 4. Python client (`commandkev.client`)
+
+HTTP transport is standard library only (`urllib.request`); request/response schema validation uses `pydantic`, which is already a dependency of `commandkev`.
 
 ```python
 from commandkev.client import KevClient, append_nudge, selected_text
@@ -199,9 +223,28 @@ The API is plain JSON over HTTP. If you write your own client, keep the same Fai
 
 ## 5. Claude Code hooks
 
-`examples/claude_code_hooks/` calls CommandKev from Claude Code hooks (standard library only, Fail-Open).
+`kev init claude-code` installs the bundled hook script (standard library only, Fail-Open) and merges it into your Claude Code settings. For manual setup, see "5-2. Manual setup".
 
-### 5-1. Setup
+### 5-1. Recommended: `kev init claude-code`
+
+```bash
+kev init claude-code               # .claude/settings.local.json and .claude/hooks/kev_hook.py
+kev init claude-code --shared      # write .claude/settings.json (shared, version-controlled)
+kev init claude-code --scope user  # ~/.claude/settings.json (all projects)
+kev init claude-code --uninstall   # remove CommandKev entries and kev_hook.py
+```
+
+- Existing `settings*.json` files are merged without dropping unrelated keys or hooks; re-running updates in place. `--uninstall` removes only CommandKev's settings entries and the installed `kev_hook.py`; other settings and hooks are preserved.
+- `--dry-run` shows the diff without writing; `--backup` backs up the settings file first.
+- By default only the Post-Tool hooks (`PostToolUse` / `PostToolUseFailure`) are installed; they pass Guard v2's one-line Soft Nudge as `additionalContext`. Tool output itself is not compressed (compression is `/score_spans`, Route B).
+- Add `--pre-guard` (Experimental) to also call pre-tool `/guard`. A `shadow` server never blocks.
+- The hook targets macOS / Linux (POSIX) only; Windows is not supported.
+
+After installing, check the hook state with `kev status` or `kev doctor`.
+
+### 5-2. Manual setup
+
+`examples/claude_code_hooks/` calls CommandKev from Claude Code hooks (standard library only, Fail-Open).
 
 ```bash
 mkdir -p .claude/hooks
@@ -220,7 +263,7 @@ Only when Guard v2 returns a `recommended_nudge` does the hook pass it to Claude
 
 `settings.pretool.example.json` (optional, Experimental) calls `/guard` in `PreToolUse` before Bash / Edit / Write. It denies the call with `permissionDecision: "deny"` only when the server returns `blocked=true`. A server in `shadow` mode never blocks, so start in shadow and only record.
 
-### 5-2. Environment variables
+### 5-3. Environment variables
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
@@ -229,7 +272,7 @@ Only when Guard v2 returns a `recommended_nudge` does the hook pass it to Claude
 | `COMMANDKEV_ALLOWED_SCOPE` | none | Allowed paths passed to `/guard` by `pre` (comma-separated) |
 | `COMMANDKEV_HOOK_LOG` | none | Append one JSON line per hook call to this file (debugging) |
 
-### 5-3. Notes
+### 5-4. Notes
 
 - If the server is down, a request times out, or the input has an unexpected shape, the hook **prints nothing and exits 0**. It never stops Claude Code.
 - Read-only Bash commands (`ls`, `cat`, `grep`, `git status`, ...) are recorded as `read_only` by a simple heuristic. Commands containing redirection (`>`) or `sed -i` are not treated as read-only.
@@ -243,7 +286,7 @@ Only when Guard v2 returns a `recommended_nudge` does the hook pass it to Claude
 
 1. **Start in Shadow Mode** (`--mode shadow`). Nothing is compressed (all spans come back with `selected=True`), no Guard v2 nudges are returned, and nothing is blocked. The server log records what it would have done (`would_keep_span_ids`, `would_block`, shadow advisories).
 2. **Observe** latency (`kev_latency_p95_ms`), server-side fail-opens (`kev_fallbacks`), compression (`tokens_out / tokens_in`) and advisory counts (`advisory_semantic_repeat` / `advisory_stagnation`) via `GET /v1/kev/metrics` and the server log.
-3. **Switch to `active`** by restarting with `--mode active`. If you use pre-tool `/guard`, check its false-block rate separately before enabling it.
+3. **Switch to `active`** by stopping with `kev down` and running `kev up --preset qwen3-0.6b --mode active` again. If you use pre-tool `/guard`, check its false-block rate separately before enabling it.
 
 ### 6-2. Main `/metrics` fields
 
@@ -279,11 +322,16 @@ Only when Guard v2 returns a `recommended_nudge` does the hook pass it to Claude
 
 ## 7. Troubleshooting
 
+Run `kev doctor` first: it checks Python, the inference backends (MLX / torch), the `server` extra, presets, the port and the Claude Code hook (network probes with `kev doctor --online`).
+
 | Symptom | Check |
 | :--- | :--- |
-| `fallback_reason` is `client_connection_error` | Is the server running? Are `COMMANDKEV_BASE_URL` and the port correct? |
+| `fallback_reason` is `client_connection_error` | Is the server running? Are `COMMANDKEV_BASE_URL` and the port correct? Check with `kev status` |
 | `fallback_reason` is `client_timeout` | Is the model still loading on first start? Is `COMMANDKEV_TIMEOUT` too short? |
+| The first start / inference is very slow | The base model (~1.2 GB for qwen3-0.6b) is being downloaded for the first time. Follow progress with `kev logs -f` |
+| Every request fails open on a CPU-only machine | The default `timeout_ms=300` is too short. Use `kev serve --backend heuristic`, or raise `timeout_ms` in the serve config. Check the CPU-only warning from `kev doctor` |
+| `torch` / `transformers` is missing on Linux | Install `commandkev[torch,server]` (the `torch` extra includes `transformers`) |
 | No nudges at all | Is the server in `active` mode (`mode` in `/health`)? Do you pass the same `session_id` every time, along with `tool_name` / `is_error`? |
 | Every span is selected, nothing is compressed | Is the server in Shadow Mode? Is `token_budget` too large? |
 | `/guard` blocks too often | It is Experimental. Keep it in Shadow Mode (record only) or don't use `/guard` |
-| Nothing happens in Claude Code | Set `COMMANDKEV_HOOK_LOG` to check that the hook runs and which events it records |
+| Nothing happens in Claude Code | Check the hook with `kev status` / `kev doctor`; set `COMMANDKEV_HOOK_LOG` to see that the hook runs and which events it records |

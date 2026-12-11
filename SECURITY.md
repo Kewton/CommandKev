@@ -2,9 +2,7 @@
 
 ## Supported Versions
 
-| Version | Supported |
-| :--- | :---: |
-| `0.1.x` | Yes |
+Only the latest release (the newest version on PyPI and GitHub Releases) is supported. Older releases are not maintained; upgrade before reporting an issue.
 
 ## Security Model Notes
 

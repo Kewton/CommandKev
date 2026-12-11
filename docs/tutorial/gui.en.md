@@ -63,8 +63,10 @@ Main options:
 | `--backend` | `auto` | Inference backend for `--model` (`auto` / `mlx` / `torch`) |
 | `--mode` | `active` | `active` or `shadow` (see [section 7](#7-try-inference)) |
 | `--presets-dir` | `./artifacts/presets`, else the `kev pull` cache | Location of read-only presets |
-| `--configs-dir` | `./configs` | Location of training config presets (YAML) |
+| `--configs-dir` | `./configs`, else the package-bundled presets | Location of training config presets (YAML) |
 | `--allow-host` | none | Extra accepted `Host` header (repeatable; see [section 10](#10-security-notes)) |
+
+**Official presets**: instead of `kev pull`, press **Pull** in the **Official presets** panel of the **Models** tab to download one (SHA-256 verified). Training config presets (YAML) use `./configs` unless `--configs-dir` is given; when that directory does not exist, the package-bundled presets are used.
 
 **Language**: switch between "日本語 / EN" in the top-right menu. The first visit follows the browser language.
 
