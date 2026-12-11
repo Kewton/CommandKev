@@ -54,6 +54,7 @@ mlx = [
 ]
 torch = [
     "torch>=2.3",
+    "transformers>=4.44",
 ]
 server = [
     "fastapi>=0.115",
