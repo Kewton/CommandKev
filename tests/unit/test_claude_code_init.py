@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -163,6 +165,19 @@ def test_base_url_is_baked_into_command(_isolated_env: SimpleNamespace) -> None:
     assert result.summary["base_url"] == "http://127.0.0.1:8090"
 
 
+def test_explicit_default_base_url_is_not_added_to_command(
+    _isolated_env: SimpleNamespace,
+) -> None:
+    result = _run(
+        "--project-dir", str(_isolated_env.project), "--base-url", "http://127.0.0.1:8081"
+    )
+
+    assert result.exit_code == 0
+    commands = _kev_commands(_settings_json(_isolated_env.project))
+    assert all("--base-url" not in command for command in commands)
+    assert result.summary["base_url"] == "http://127.0.0.1:8081"
+
+
 def test_install_preserves_unrelated_keys_and_hooks(_isolated_env: SimpleNamespace) -> None:
     project = _isolated_env.project
     settings_path = project / ".claude" / "settings.local.json"
@@ -217,6 +232,35 @@ def test_rerun_is_idempotent_and_updates_in_place(_isolated_env: SimpleNamespace
     assert len(commands) == 2
     assert all(":8091" in command for command in commands)
     assert not any(":8090" in command for command in commands)
+
+
+def test_pre_guard_rerun_reports_no_removal(_isolated_env: SimpleNamespace) -> None:
+    project = _isolated_env.project
+    assert _run("--project-dir", str(project), "--pre-guard").exit_code == 0
+
+    result = _run("--project-dir", str(project), "--pre-guard")
+
+    assert result.exit_code == 0
+    assert result.summary["removed_pre_guard"] is False
+    assert result.summary["removed_entries"] == 0
+    assert "Removed the existing PreToolUse CommandKev hook" not in result.text
+    settings = _settings_json(project)
+    assert "PreToolUse" in settings["hooks"]
+    assert len(_kev_commands(settings)) == 3
+
+
+@pytest.mark.parametrize("extra", [[], ["--pre-guard"]])
+def test_repeated_install_with_same_options_is_a_noop(
+    _isolated_env: SimpleNamespace, extra: list[str]
+) -> None:
+    project = _isolated_env.project
+    assert _run("--project-dir", str(project), *extra).exit_code == 0
+
+    result = _run("--project-dir", str(project), *extra)
+
+    assert result.exit_code == 0
+    assert result.summary["settings_changed"] is False
+    assert result.summary["hook_changed"] is False
 
 
 def test_dry_run_writes_nothing(_isolated_env: SimpleNamespace) -> None:
@@ -349,6 +393,47 @@ def test_uninstall_removes_only_kev_entries(_isolated_env: SimpleNamespace) -> N
     assert result.summary["removed_entries"] == 2
 
 
+def test_uninstall_keeps_other_hook_in_same_matcher(_isolated_env: SimpleNamespace) -> None:
+    project = _isolated_env.project
+    matcher = "Bash|Edit|Write|NotebookEdit|Read|Grep|Glob"
+    settings_path = project / ".claude" / "settings.local.json"
+    settings_path.parent.mkdir(parents=True)
+    settings_path.write_text(
+        json.dumps(
+            {
+                "env": {"FOO": "bar"},
+                "hooks": {
+                    "PostToolUse": [
+                        {
+                            "matcher": matcher,
+                            "hooks": [{"type": "command", "command": "python3 other_hook.py"}],
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _run("--project-dir", str(project)).exit_code == 0
+    assert len(_settings_json(project)["hooks"]["PostToolUse"][0]["hooks"]) == 2
+
+    result = _run("--project-dir", str(project), "--uninstall")
+
+    assert result.exit_code == 0
+    settings = _settings_json(project)
+    assert settings["env"] == {"FOO": "bar"}
+    assert _kev_commands(settings) == []
+    assert settings["hooks"] == {
+        "PostToolUse": [
+            {
+                "matcher": matcher,
+                "hooks": [{"type": "command", "command": "python3 other_hook.py"}],
+            }
+        ]
+    }
+    assert result.summary["removed_entries"] == 2
+
+
 def test_uninstall_when_nothing_installed_is_clean(_isolated_env: SimpleNamespace) -> None:
     result = _run("--project-dir", str(_isolated_env.project), "--uninstall")
 
@@ -368,6 +453,18 @@ def test_uninstall_dry_run_removes_nothing(_isolated_env: SimpleNamespace) -> No
     assert len(_kev_commands(_settings_json(project))) == 2
 
 
+def test_uninstall_dry_run_shows_diff_preview(_isolated_env: SimpleNamespace) -> None:
+    project = _isolated_env.project
+    assert _run("--project-dir", str(project)).exit_code == 0
+
+    result = _run("--project-dir", str(project), "--uninstall", "--dry-run")
+
+    assert result.exit_code == 0
+    assert "Dry run: no files were changed." in result.text
+    assert "--- " in result.text and "+++ " in result.text
+    assert "kev_hook.py" in result.text
+
+
 # ----------------------------------------------------------------- validation
 
 
@@ -385,15 +482,66 @@ def test_user_scope_with_project_dir_is_rejected(_isolated_env: SimpleNamespace)
     assert "--scope user cannot be combined" in result.text
 
 
+def test_windows_is_rejected(
+    _isolated_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claude_code, "os", SimpleNamespace(name="nt"))
+
+    result = _run("--project-dir", str(_isolated_env.project))
+
+    assert result.exit_code == 1
+    assert "POSIX only" in result.text
+
+
 @pytest.mark.parametrize(
     "base_url",
-    ["ftp://example.com", "http://", "http://exa mple.com", ""],
+    [
+        "ftp://example.com",
+        "http://",
+        "http://exa mple.com",
+        "",
+        "\nhttp://127.0.0.1:8090",
+        "\thttp://127.0.0.1:8090",
+        "http://127.0.0.1:8090\n",
+    ],
 )
 def test_invalid_base_url_is_rejected(_isolated_env: SimpleNamespace, base_url: str) -> None:
     result = _run("--project-dir", str(_isolated_env.project), "--base-url", base_url)
 
     assert result.exit_code == 1
     assert "--base-url" in result.text
+
+
+# --------------------------------------------------------------- atomic write
+
+
+def test_atomic_write_preserves_existing_mode(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text("old", encoding="utf-8")
+    os.chmod(path, 0o600)
+
+    claude_code._atomic_write_text(path, "new")
+
+    assert path.read_text(encoding="utf-8") == "new"
+    assert (path.stat().st_mode & 0o777) == 0o600
+
+
+def test_atomic_write_uses_default_mode_for_new_file(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+
+    claude_code._atomic_write_text(path, "new")
+
+    assert (path.stat().st_mode & 0o777) == 0o644
+
+
+def test_atomic_write_removes_tmp_file_on_failure(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+
+    with pytest.raises(OSError):
+        claude_code._atomic_write_text(target, "x")
+
+    assert list(tmp_path.glob(".target.*.tmp")) == []
 
 
 # ------------------------------------------------------------------- health
@@ -426,6 +574,51 @@ def test_health_success_when_reachable(
     assert "Server check: reachable." in result.text
 
 
+def test_health_uses_environment_base_url(
+    _isolated_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COMMANDKEV_BASE_URL", "http://127.0.0.1:8099/v1/kev")
+    seen: list[str | None] = []
+
+    class _Client:
+        def __init__(self, base_url: str | None = None, timeout: float | None = None) -> None:
+            seen.append(base_url)
+
+        def health(self) -> SimpleNamespace:
+            return SimpleNamespace(status="ok", backend="heuristic")
+
+    monkeypatch.setattr(claude_code, "KevClient", _Client)
+
+    result = _run("--project-dir", str(_isolated_env.project))
+
+    assert result.exit_code == 0
+    assert seen == ["http://127.0.0.1:8099"]
+    assert result.summary["base_url"] == "http://127.0.0.1:8099"
+    assert result.summary["health"]["reachable"] is True
+
+
+def test_health_check_survives_invalid_environment_url(
+    _isolated_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COMMANDKEV_BASE_URL", "http://[::1")
+
+    class _Client:
+        def __init__(self, base_url: str | None = None, timeout: float | None = None) -> None:
+            self.base_url = base_url
+            self.timeout = timeout
+
+        def health(self) -> SimpleNamespace:
+            raise ValueError("invalid URL")
+
+    monkeypatch.setattr(claude_code, "KevClient", _Client)
+
+    result = _run("--project-dir", str(_isolated_env.project))
+
+    assert result.exit_code == 0
+    assert result.summary["health"]["reachable"] is False
+    assert result.summary["health"]["hint"] == "kev up --preset qwen3-0.6b"
+
+
 # ----------------------------------------------------------- bundled hook file
 
 
@@ -433,11 +626,34 @@ def test_bundled_hook_is_byte_identical_to_example() -> None:
     assert BUNDLED_HOOK.read_bytes() == EXAMPLE_HOOK.read_bytes()
 
 
+def _hook_imported_module_names() -> set[str]:
+    tree = ast.parse(EXAMPLE_HOOK.read_text(encoding="utf-8"))
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules.add(node.module.split(".")[0])
+    return modules
+
+
 def test_hook_is_standard_library_only() -> None:
+    modules = _hook_imported_module_names()
+
+    assert modules
+    assert modules <= sys.stdlib_module_names
+
+
+def test_hook_parses_as_python_39_and_has_no_utc_alias() -> None:
     source = EXAMPLE_HOOK.read_text(encoding="utf-8")
 
-    assert "import commandkev" not in source
-    assert "from commandkev" not in source
+    tree = ast.parse(source, feature_version=(3, 9))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "datetime":
+            assert "UTC" not in {alias.name for alias in node.names}
+        if isinstance(node, ast.Attribute):
+            assert node.attr != "UTC"
 
 
 # --------------------------------------------------------- hook script behavior
@@ -482,6 +698,47 @@ def test_hook_base_url_priority(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(hook, "_cli_base_url", "http://cli:2")
     assert hook.base_url() == "http://cli:2"
+
+
+def test_hook_state_dir_prefers_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COMMANDKEV_STATE_DIR", str(tmp_path / "override"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    assert _load_hook().state_dir_path() == tmp_path / "override"
+
+
+def test_hook_state_dir_prefers_xdg_over_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("COMMANDKEV_STATE_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    assert _load_hook().state_dir_path() == tmp_path / "xdg" / "commandkev"
+
+
+def test_hook_state_dir_falls_back_to_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COMMANDKEV_STATE_DIR", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    assert _load_hook().state_dir_path() == (tmp_path / "home" / ".local" / "state" / "commandkev")
+
+
+def test_hook_records_status_under_xdg_state_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("COMMANDKEV_STATE_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COMMANDKEV_BASE_URL", "http://127.0.0.1:8081")
+    hook = _load_hook()
+
+    hook.record_status(False, "x")
+
+    assert (tmp_path / "xdg" / "commandkev" / "hook_last_status.json").is_file()
+    assert not (tmp_path / "home" / ".local").exists()
 
 
 def test_hook_records_status_per_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

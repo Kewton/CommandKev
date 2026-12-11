@@ -50,7 +50,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -92,7 +92,7 @@ def parse_mode(argv: list[str]) -> str:
 
 def parse_base_url(argv: list[str]) -> str | None:
     """Return ``--base-url <URL>`` / ``--base-url=<URL>``; ignore missing or unknown values."""
-    for index, token in enumerate(argv):
+    for index, token in enumerate(argv[1:], start=1):
         if token == "--base-url":
             if index + 1 < len(argv):
                 value = argv[index + 1].strip()
@@ -120,7 +120,7 @@ def state_dir_path() -> Path | None:
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: UP017
 
 
 def _previous_status(directory: Path) -> dict[str, Any]:

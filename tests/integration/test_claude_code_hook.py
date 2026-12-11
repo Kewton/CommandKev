@@ -176,7 +176,7 @@ def test_installed_hook_matches_bundled_copy(tmp_path: Path) -> None:
         project_dir=str(project),
         shared=False,
         pre_guard=False,
-        base_url=None,
+        base_url=f"http://127.0.0.1:{free_port()}",
         dry_run=False,
         backup=False,
         uninstall=False,

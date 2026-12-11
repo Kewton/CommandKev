@@ -147,8 +147,11 @@ def _run(args: argparse.Namespace) -> CliResult:
 
     settings_path = _settings_path(scope, project_dir, shared)
     hook_path = hook_root / ".claude" / "hooks" / HOOK_RESOURCE_NAME
-    base_url = _validate_base_url(raw_base_url)
-    health_base_url = base_url or DEFAULT_BASE_URL
+    requested_base_url = _validate_base_url(raw_base_url)
+    health_base_url = requested_base_url or normalize_base_url(None)
+    command_base_url = requested_base_url
+    if command_base_url == DEFAULT_BASE_URL:
+        command_base_url = None
 
     settings, existed, original_text = _load_settings(settings_path)
 
@@ -156,6 +159,7 @@ def _run(args: argparse.Namespace) -> CliResult:
         removals = _remove_kev_entries(settings)
         new_text = _dump(settings)
         settings_changed = bool(removals)
+        preview = _preview(original_text, new_text, settings_path) if dry_run else ""
         backup_path = _maybe_backup(settings_path, backup and settings_changed and existed, dry_run)
         hook_existed = hook_path.exists()
         if not dry_run:
@@ -171,9 +175,10 @@ def _run(args: argparse.Namespace) -> CliResult:
             hook_removed=hook_existed,
             backup_path=backup_path,
             dry_run=dry_run,
+            preview=preview,
         )
 
-    removals = _install(settings, scope, base_url, pre_guard)
+    removals = _install(settings, scope, command_base_url, pre_guard)
     new_text = _dump(settings)
     settings_changed = new_text != original_text
     hook_source = _hook_source()
@@ -223,11 +228,11 @@ def _settings_path(scope: str, project_dir: Path | None, shared: bool) -> Path:
 def _validate_base_url(raw: str | None) -> str | None:
     if raw is None:
         return None
-    cleaned = raw.strip()
-    if not cleaned:
+    if not raw.strip():
         raise InitError("--base-url must not be empty.")
-    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in cleaned):
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in raw):
         raise InitError("--base-url must not contain whitespace or control characters.")
+    cleaned = raw.strip()
     normalized = normalize_base_url(cleaned)
     parsed = urlsplit(normalized)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -377,9 +382,17 @@ def _read_text(path: Path) -> str | None:
 def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        if path.exists():
+            os.chmod(tmp, path.stat().st_mode & 0o777)
+        else:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 def _remove_hook(path: Path) -> None:
@@ -406,14 +419,22 @@ def _maybe_backup(path: Path, enabled: bool, dry_run: bool) -> Path | None:
 
 
 def _check_health(base_url: str) -> dict[str, Any]:
-    health = KevClient(base_url, timeout=1.0).health()
-    reachable = health.backend != "unreachable"
-    return {
-        "reachable": reachable,
-        "status": health.status,
-        "backend": health.backend,
-        "hint": None if reachable else "kev up --preset qwen3-0.6b",
-    }
+    try:
+        health = KevClient(base_url, timeout=1.0).health()
+        reachable = health.backend != "unreachable"
+        return {
+            "reachable": reachable,
+            "status": health.status,
+            "backend": health.backend,
+            "hint": None if reachable else "kev up --preset qwen3-0.6b",
+        }
+    except Exception:
+        return {
+            "reachable": False,
+            "status": "degraded",
+            "backend": "unreachable",
+            "hint": "kev up --preset qwen3-0.6b",
+        }
 
 
 def _preview(old: str, new: str, path: Path) -> str:
@@ -427,6 +448,16 @@ def _preview(old: str, new: str, path: Path) -> str:
 
 
 # ------------------------------------------------------------------- CLI results
+
+
+def _count_actual_removals(removals: dict[str, int], pre_guard: bool) -> int:
+    """Count entries removed for good, excluding the slot replaced by a re-added hook."""
+    replaced = {event for event, _, _ in POST_EVENTS}
+    if pre_guard:
+        replaced.add(PRE_EVENT[0])
+    return sum(
+        max(0, count - 1) if event in replaced else count for event, count in removals.items()
+    )
 
 
 def _install_result(
@@ -444,8 +475,8 @@ def _install_result(
     dry_run: bool,
     preview: str,
 ) -> CliResult:
-    removed_total = sum(removals.values())
-    removed_pre = removals.get("PreToolUse", 0) > 0
+    removed_total = _count_actual_removals(removals, pre_guard)
+    removed_pre = (not pre_guard) and removals.get(PRE_EVENT[0], 0) > 0
     summary = {
         "command": "init claude-code",
         "scope": scope,
@@ -506,6 +537,7 @@ def _uninstall_result(
     hook_removed: bool,
     backup_path: Path | None,
     dry_run: bool,
+    preview: str,
 ) -> CliResult:
     removed_total = sum(removals.values())
     summary = {
@@ -534,6 +566,7 @@ def _uninstall_result(
         lines.append(f"  Backup written: {backup_path}")
     if dry_run:
         lines.append("Dry run: no files were changed.")
+        lines.append(preview.rstrip() or "(no settings changes)")
     return CliResult(summary=summary, exit_code=0, text="\n".join(lines))
 
 
