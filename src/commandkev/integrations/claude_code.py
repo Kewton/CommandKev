@@ -159,7 +159,9 @@ def _run(args: argparse.Namespace) -> CliResult:
         removals = _remove_kev_entries(settings)
         new_text = _dump(settings)
         settings_changed = bool(removals)
-        preview = _preview(original_text, new_text, settings_path) if dry_run else ""
+        preview = (
+            _preview(original_text, new_text, settings_path) if dry_run and settings_changed else ""
+        )
         backup_path = _maybe_backup(settings_path, backup and settings_changed and existed, dry_run)
         hook_existed = hook_path.exists()
         if not dry_run:
@@ -566,7 +568,10 @@ def _uninstall_result(
         lines.append(f"  Backup written: {backup_path}")
     if dry_run:
         lines.append("Dry run: no files were changed.")
-        lines.append(preview.rstrip() or "(no settings changes)")
+        if settings_changed:
+            lines.append(preview.rstrip() or "(no settings changes)")
+        else:
+            lines.append("(no settings changes)")
     return CliResult(summary=summary, exit_code=0, text="\n".join(lines))
 
 

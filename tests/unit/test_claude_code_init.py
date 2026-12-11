@@ -465,6 +465,37 @@ def test_uninstall_dry_run_shows_diff_preview(_isolated_env: SimpleNamespace) ->
     assert "kev_hook.py" in result.text
 
 
+def test_uninstall_dry_run_without_settings_shows_no_changes(
+    _isolated_env: SimpleNamespace,
+) -> None:
+    result = _run("--project-dir", str(_isolated_env.project), "--uninstall", "--dry-run")
+
+    assert result.exit_code == 0
+    assert result.summary["settings_changed"] is False
+    assert "(no settings changes)" in result.text
+    assert "--- " not in result.text
+    assert "+{}" not in result.text
+    assert not (_isolated_env.project / ".claude").exists()
+
+
+def test_uninstall_dry_run_with_untouched_settings_shows_no_changes(
+    _isolated_env: SimpleNamespace,
+) -> None:
+    project = _isolated_env.project
+    settings_path = project / ".claude" / "settings.local.json"
+    settings_path.parent.mkdir(parents=True)
+    original = '{"permissions": {"allow": []}}'
+    settings_path.write_text(original, encoding="utf-8")
+
+    result = _run("--project-dir", str(project), "--uninstall", "--dry-run")
+
+    assert result.exit_code == 0
+    assert result.summary["settings_changed"] is False
+    assert "(no settings changes)" in result.text
+    assert "--- " not in result.text
+    assert settings_path.read_text(encoding="utf-8") == original
+
+
 # ----------------------------------------------------------------- validation
 
 
