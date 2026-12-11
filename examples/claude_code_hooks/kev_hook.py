@@ -29,6 +29,15 @@ Environment:
     COMMANDKEV_HOOK_TIMEOUT   seconds per request (default 1.5)
     COMMANDKEV_ALLOWED_SCOPE  comma-separated allowed paths for `pre` (optional)
     COMMANDKEV_HOOK_LOG       append a JSON line per call to this file (optional, debugging)
+    COMMANDKEV_STATE_DIR      state dir for `hook_last_status.json` (XDG / HOME fallbacks)
+
+Arguments:
+    --base-url <URL>          overrides COMMANDKEV_BASE_URL (unknown/missing args are ignored)
+
+Connection results are recorded best-effort to `hook_last_status.json` in the CommandKev
+state directory (schema shared with `commandkev.integrations.hook_status`), so `kev doctor`
+and `kev status` can point out a server that was never started. Writing never affects the
+Fail-Open behavior.
 """
 
 from __future__ import annotations
@@ -41,9 +50,17 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 API_PREFIX = "/v1/kev"
+BASE_URL_ENV = "COMMANDKEV_BASE_URL"
+DEFAULT_BASE_URL = "http://127.0.0.1:8081"
+STATE_DIR_ENV = "COMMANDKEV_STATE_DIR"
+XDG_STATE_HOME_ENV = "XDG_STATE_HOME"
+HOOK_STATUS_FILENAME = "hook_last_status.json"
+HOOK_STATUS_SCHEMA_VERSION = 1
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "Grep", "Glob", "LS"}
 READ_ONLY_COMMANDS = {
@@ -54,12 +71,110 @@ READ_ONLY_GIT = {"status", "log", "diff", "show", "blame", "grep", "branch", "ls
 ERROR_TYPE_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Failure|Fault))\b")
 
 
+_cli_base_url: str | None = None
+
+
 def base_url() -> str:
-    raw = os.environ.get("COMMANDKEV_BASE_URL", "").strip() or "http://127.0.0.1:8081"
+    raw = (_cli_base_url or os.environ.get(BASE_URL_ENV, "")).strip() or DEFAULT_BASE_URL
     if "://" not in raw:
         raw = f"http://{raw}"
     raw = raw.rstrip("/")
     return raw[: -len(API_PREFIX)].rstrip("/") if raw.endswith(API_PREFIX) else raw
+
+
+def parse_mode(argv: list[str]) -> str:
+    """Return the first ``pre``/``post`` token; ignore unknown arguments (Fail-Open)."""
+    for token in argv[1:]:
+        if token in ("pre", "post"):
+            return token
+    return "post"
+
+
+def parse_base_url(argv: list[str]) -> str | None:
+    """Return ``--base-url <URL>`` / ``--base-url=<URL>``; ignore missing or unknown values."""
+    for index, token in enumerate(argv[1:], start=1):
+        if token == "--base-url":
+            if index + 1 < len(argv):
+                value = argv[index + 1].strip()
+                if value and not value.startswith("-"):
+                    return value
+        elif token.startswith("--base-url="):
+            value = token.partition("=")[2].strip()
+            if value:
+                return value
+    return None
+
+
+def state_dir_path() -> Path | None:
+    """Return the status directory, or ``None`` when state dir, XDG dir and HOME are all empty."""
+    override = os.environ.get(STATE_DIR_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
+    xdg_state = os.environ.get(XDG_STATE_HOME_ENV, "").strip()
+    if xdg_state:
+        return Path(xdg_state).expanduser() / "commandkev"
+    home = os.environ.get("HOME", "").strip()
+    if home:
+        return Path(home).expanduser() / ".local" / "state" / "commandkev"
+    return None
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: UP017
+
+
+def _previous_status(directory: Path) -> dict[str, Any]:
+    try:
+        data = json.loads((directory / HOOK_STATUS_FILENAME).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _optional_str(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def record_status(ok: bool, error: str | None = None) -> None:
+    """Best-effort write of ``hook_last_status.json`` (schema v1); never raises."""
+    try:
+        directory = state_dir_path()
+        if directory is None:
+            return
+        previous = _previous_status(directory)
+        try:
+            failures = max(0, int(previous.get("consecutive_failures", 0)))
+        except (TypeError, ValueError):
+            failures = 0
+        now = _now_iso()
+        if ok:
+            payload: dict[str, Any] = {
+                "schema_version": HOOK_STATUS_SCHEMA_VERSION,
+                "status": "ok",
+                "base_url": base_url(),
+                "consecutive_failures": 0,
+                "last_ok_at": now,
+                "last_error_at": _optional_str(previous.get("last_error_at")),
+                "last_error": _optional_str(previous.get("last_error")),
+                "updated_at": now,
+            }
+        else:
+            payload = {
+                "schema_version": HOOK_STATUS_SCHEMA_VERSION,
+                "status": "unreachable",
+                "base_url": base_url(),
+                "consecutive_failures": failures + 1,
+                "last_ok_at": _optional_str(previous.get("last_ok_at")),
+                "last_error_at": now,
+                "last_error": (error or "unreachable")[:500],
+                "updated_at": now,
+            }
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = directory / f".hook_last_status.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, directory / HOOK_STATUS_FILENAME)
+    except Exception:
+        pass
 
 
 def timeout() -> float:
@@ -76,8 +191,13 @@ def call_kev(path: str, body: dict[str, Any]) -> dict[str, Any]:
         method="POST",
         headers={"content-type": "application/json", "user-agent": "commandkev-claude-hook"},
     )
-    with urllib.request.urlopen(req, timeout=timeout()) as resp:  # noqa: S310
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout()) as resp:  # noqa: S310
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        record_status(False, f"{type(exc).__name__}: {exc}")
+        raise
+    record_status(True)
     return data if isinstance(data, dict) else {}
 
 
@@ -224,7 +344,9 @@ def handle_pre(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main(argv: list[str]) -> int:
-    mode = argv[1] if len(argv) > 1 else "post"
+    global _cli_base_url
+    _cli_base_url = parse_base_url(argv)
+    mode = parse_mode(argv)
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         if not isinstance(payload, dict):
