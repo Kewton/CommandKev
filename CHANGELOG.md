@@ -2,6 +2,27 @@
 
 All notable changes to CommandKev are documented in this file.
 
+## [0.2.1] - 2026-12-12
+
+Zero-friction onboarding (milestone v0.2.1, tracking #29).
+
+### Added
+- **`kev up` / `kev down` / `kev status` / `kev logs`**: run the server in the background with a state file and log under the state directory; `status` reports running / starting / stopped / stale / unmanaged, and `down` stops only a CommandKev `serve` process this tool started (#32, #41).
+- **`kev doctor`**: offline-first environment check (inference backend MLX / CUDA / MPS / CPU, server extra, presets and Hugging Face cache, local server, Claude Code hook status) with `ok` / `warn` / `fail` and hints; `--online` is the only mode that reaches the network (#31, #41).
+- **`kev init claude-code`**: one command to install, update or `--uninstall` the CommandKev hook in Claude Code settings (project or user scope, `--shared`, `--dry-run`, `--backup`, `--base-url`, experimental `--pre-guard`). The bundled hook uses only the standard library, stays Fail-Open, and records `hook_last_status.json` (#33, #39, #41).
+- **GUI official presets**: list, one-click pull (SHA-256 verified) and serve official presets from the Models tab (#40, #41).
+- **`kev serve` startup banner** in two stages on stderr (before loading the model and before listening) (#41).
+- **Release workflow** for PyPI Trusted Publishing with version checks, wheel contents check and an out-of-repository smoke test; CI builds the wheel and checks its contents (#38).
+
+### Changed
+- Training config presets are bundled in the package; `kev gui` uses `--configs-dir`, then `./configs`, then the bundled presets (#30).
+- A missing optional extra now prints the install command and exits with code 1 instead of a traceback (#30).
+- The `torch` extra includes `transformers` (#36).
+- README and the agent-integration, CommandInfer and GUI guides (JA/EN) are reorganized around three quickstart routes; the documented port is `8081`; `SECURITY.md` supports the latest release only (#34).
+
+### Fixed
+- `build_backbone` with `backend: auto` on MLX, and the legacy keys in `configs/serve_qwen3_0.6b.yaml` (#30).
+
 ## [0.1.2] - 2026-12-08
 
 ### Added
