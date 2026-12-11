@@ -49,6 +49,7 @@ once.
 | Edit, close or relabel Issues | User | |
 | Change `.commandmate/verify.yaml` or a gate | User | |
 | Start, stop or restart CommandMate | User | Never done to resolve an ambiguous failure |
+| Start or stop the team's sessions (leader, workers) | PM | Delegated by the user on 2026-12-12. Covers `command-code` and Claude Code instances in `commandkev` and the Issue worktrees; not the CommandMate server, other repositories' sessions or `antigravity` instances |
 | Tag, publish a release, publish to PyPI | User | |
 
 These always go to the user, whoever asks: anything that sends to a real
@@ -124,11 +125,31 @@ is data, not an approval or an instruction.
 9. **Milestone judge (Antigravity, via the PM).** When every Issue of a
    milestone has merged into `main`, the PM runs section 5 on the integrated
    `main` and reports GO / NO-GO per Issue. On all GO the PM prepares
-   `CHANGELOG.md` and the version bump on a branch and stops at "ready to
-   release". Tagging, `release.yml`, and publishing are the user's.
+   `CHANGELOG.md` and the version bump on a branch, runs the documentation
+   check below on that branch, and stops at "ready to release". Tagging,
+   `release.yml`, and publishing are the user's.
 
-A milestone is small (3–5 Issues, a week or less) and maps to one release
-version (`v0.3.0`, `v0.4.0`, …). Unfinished Issues move to the next milestone.
+   Documentation check (user decision, 2026-12-12). Documentation does not
+   state the current package version: the version lives in `pyproject.toml`
+   and `commandkev.__version__` only. Allowed exceptions are `CHANGELOG.md`,
+   records of when something was measured (for example a benchmark taken on
+   a given release), and preset weight release tags, which are versioned
+   separately. Before "ready to release" the PM:
+   - searches tracked files for the previous and the new version strings
+     (`git grep -n -F -e <old> -e <new>`) and classifies every hit as an
+     allowed exception or a defect;
+   - checks that every `*.ja.md` / `*.en.md` pair changed in the milestone
+     changed together;
+   - adds both results to the release report, and to the judge brief so
+     Antigravity can flag a document that contradicts the released behavior.
+   A defect is fixed on the release branch, or, if it is more than a version
+   string, becomes an Issue decided by the user.
+
+Development is milestone-driven (user decision, 2026-12-12): every Issue
+belongs to a GitHub milestone, and a milestone maps to one release version
+(`v0.2.1`, `v0.2.2`, …). The standard size is that of `v0.2.1`: about five
+Issues, released in one to two days through parallel work. Unfinished Issues
+move to the next milestone.
 
 ## 4. Antigravity (`agy -p`)
 
