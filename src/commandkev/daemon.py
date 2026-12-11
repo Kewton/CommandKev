@@ -235,9 +235,10 @@ def _process_cmdline(pid: int) -> str | None:
 def _is_commandkev_process(pid: int) -> bool:
     """Return whether ``pid`` runs the ``kev serve`` server (guards against PID reuse).
 
-    The command line must contain the ``serve`` subcommand and either a
-    ``commandkev`` module (``python -m commandkev.cli serve``) or a ``kev``
-    executable. Hook processes such as ``kev_hook.py`` are not servers.
+    The command line must contain the ``serve`` subcommand and either
+    ``-m commandkev.cli`` (exact module, not a substring) or a ``kev`` executable
+    (exact basename). Hook processes and unrelated servers such as an interpreter
+    living under a ``commandkev/`` directory do not match.
     """
     if os.name == "nt":
         return _pid_alive(pid)
@@ -250,9 +251,10 @@ def _is_commandkev_process(pid: int) -> bool:
         tokens = cmdline.split()
     if "serve" not in tokens:
         return False
-    has_commandkev_module = any("commandkev" in token for token in tokens)
-    has_kev_executable = any(Path(token).name == "kev" for token in tokens)
-    return has_commandkev_module or has_kev_executable
+    for index, token in enumerate(tokens):
+        if token == "-m" and index + 1 < len(tokens) and tokens[index + 1] == "commandkev.cli":
+            return True
+    return any(Path(token).name == "kev" for token in tokens)
 
 
 def _state_is_managed(state: dict[str, Any] | None, port: int) -> bool:
@@ -301,18 +303,20 @@ def _stop_process(pid: int, timeout: float, *, force: bool) -> tuple[str, bool]:
     """Send SIGTERM (SIGKILL with ``force``), escalating on timeout.
 
     Returns ``(outcome, still_running)``. ``still_running`` is true when the
-    process survived SIGKILL, so the caller must keep the state file.
+    process survived SIGKILL, so the caller must keep the state file. When the
+    signal cannot be delivered (``PermissionError``) the wait and escalation are
+    skipped and ``signal_failed`` is returned.
     """
     proc = _LAUNCHED.get(pid)
+    if not _terminate(pid, force=force):
+        return "signal_failed", _process_running(pid, proc)
     if force:
-        _terminate(pid, force=True)
         _reap(pid, proc, 5.0)
         still_running = _process_running(pid, proc)
         if not still_running:
             _LAUNCHED.pop(pid, None)
         return "killed", still_running
 
-    _terminate(pid, force=False)
     deadline = time.monotonic() + max(timeout, 0.0)
     while time.monotonic() < deadline:
         if not _process_running(pid, proc):
@@ -320,7 +324,8 @@ def _stop_process(pid: int, timeout: float, *, force: bool) -> tuple[str, bool]:
             return "terminated", False
         time.sleep(0.05)
 
-    _terminate(pid, force=True)
+    if not _terminate(pid, force=True):
+        return "signal_failed", _process_running(pid, proc)
     _reap(pid, proc, 5.0)
     still_running = _process_running(pid, proc)
     if not still_running:
@@ -561,6 +566,12 @@ def _running_text(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _append_warnings(text: str, warnings: list[str]) -> str:
+    if not warnings:
+        return text
+    return text + "\n" + "\n".join(f"WARNING: {warning}" for warning in warnings)
+
+
 # ---------------------------------------------------------------------------
 # `kev up`
 # ---------------------------------------------------------------------------
@@ -650,9 +661,10 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
         return CliResult(
             summary=summary,
             exit_code=1,
-            text=(
+            text=_append_warnings(
                 f"CommandKev is still starting on port {port}.\n"
-                "Check with `kev logs -f` or `kev status`; stop it with `kev down`."
+                "Check with `kev logs -f` or `kev status`; stop it with `kev down`.",
+                warnings,
             ),
         )
 
@@ -667,10 +679,11 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
             log=None,
             warnings=warnings,
         )
-        text = (
+        text = _append_warnings(
             "CommandKev: running (unmanaged)\n"
             f"URL:     {summary['url']}\n"
-            "This server was not started by `kev up`; existing process left untouched."
+            "This server was not started by `kev up`; existing process left untouched.",
+            warnings,
         )
         return CliResult(summary=summary, exit_code=0, text=text)
 
@@ -716,6 +729,7 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
 
     if no_wait:
         state = read_server_state(port)
+        warnings = _mismatch_warnings(args, state, None)
         summary = _running_summary(
             args,
             status="starting",
@@ -723,15 +737,16 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
             state=state,
             health=None,
             log=log,
-            warnings=_mismatch_warnings(args, state, None),
+            warnings=warnings,
         )
         return CliResult(
             summary=summary,
             exit_code=0,
-            text=(
+            text=_append_warnings(
                 f"CommandKev started in the background (PID {proc.pid}).\n"
                 f"URL: {summary['url']}\nLog: {log}\n"
-                "Check with `kev status`; follow logs with `kev logs -f`."
+                "Check with `kev status`; follow logs with `kev logs -f`.",
+                warnings,
             ),
         )
 
@@ -778,6 +793,7 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
         )
 
     state = read_server_state(port)
+    warnings = _mismatch_warnings(args, state, None)
     summary = _running_summary(
         args,
         status="starting",
@@ -785,15 +801,16 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
         state=state,
         health=None,
         log=log,
-        warnings=_mismatch_warnings(args, state, None),
+        warnings=warnings,
     )
     return CliResult(
         summary=summary,
         exit_code=1,
-        text=(
+        text=_append_warnings(
             f"CommandKev is still starting after {float(args.wait_timeout):.0f}s. "
             "It was left running in the background.\n"
-            "Check with `kev logs -f` or `kev status`; stop it with `kev down`."
+            "Check with `kev logs -f` or `kev status`; stop it with `kev down`.",
+            warnings,
         ),
     )
 
@@ -835,20 +852,13 @@ def cmd_down(args: argparse.Namespace) -> CliResult:
         return _down_unmanaged_or_stopped(port)
 
     pid = int(state["pid"])
-    if not _pid_alive(pid):
-        _remove_state(port)
-        return _down_unmanaged_or_stopped(
-            port,
-            note=f"Removed stale state file for port {port} (PID {pid} is not running).",
-        )
-
-    if not _is_commandkev_process(pid):
+    if not _state_is_managed(state, port):
         _remove_state(port)
         return _down_unmanaged_or_stopped(
             port,
             note=(
-                f"Refusing to stop PID {pid}: it is not a CommandKev serve process. "
-                "Removed the stale state file."
+                f"Removed stale state file for port {port}: PID {pid} is not a live "
+                "CommandKev serve process for this port."
             ),
         )
 

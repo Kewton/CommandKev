@@ -248,6 +248,11 @@ def test_process_cmdline_returns_none_when_unavailable(monkeypatch: pytest.Monke
     [
         ("python -m commandkev.cli serve --port 8081", True),
         ("/opt/venv/bin/kev serve --port 8081", True),
+        ("/repo/commandkev/.venv/bin/kev serve --port 8081", True),
+        ("/repo/commandkev/.venv/bin/mkdocs serve --port 8081", False),
+        ("python -m commandkev.cli_extra serve", False),
+        ("python -m commandkev serve", False),
+        ("/usr/bin/kevx serve", False),
         ("python .claude/hooks/kev_hook.py post", False),
         ("python -m commandkev.cli status", False),
         ("python -m someother serve", False),
@@ -323,6 +328,38 @@ def test_stop_process_reports_survivor(monkeypatch: pytest.MonkeyPatch) -> None:
     assert still_running is True
 
 
+def test_stop_process_stops_when_initial_signal_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(daemon, "_terminate", lambda pid, *, force: calls.append(force) or False)
+    monkeypatch.setattr(daemon, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(daemon, "_reap", lambda *a, **k: None)
+
+    outcome, still_running = daemon._stop_process(4242, 10.0, force=False)
+
+    assert calls == [False]
+    assert outcome == "signal_failed"
+    assert still_running is True
+
+
+def test_stop_process_stops_when_escalation_signal_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        daemon, "_terminate", lambda pid, *, force: calls.append(force) or not force
+    )
+    monkeypatch.setattr(daemon, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(daemon, "_reap", lambda *a, **k: None)
+
+    outcome, still_running = daemon._stop_process(4242, 0.0, force=False)
+
+    assert calls == [False, True]
+    assert outcome == "signal_failed"
+    assert still_running is True
+
+
 # ---------------------------------------------------------------------------
 # `kev up`
 # ---------------------------------------------------------------------------
@@ -376,6 +413,24 @@ def test_up_unmanaged_warns_on_mode_and_keeps_preset_none(
     assert result.summary["status"] == "running (unmanaged)"
     assert result.summary["preset"] is None
     assert any("mode 'shadow'" in warning for warning in result.summary["warnings"])
+    assert "WARNING:" in (result.text or "")
+
+
+def test_up_starting_timeout_includes_warnings_in_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_state(port=8081, pid=4242, mode="shadow")
+    _mark_managed(monkeypatch)
+    monkeypatch.setattr(daemon, "probe_health", lambda host, port: None)
+    monkeypatch.setattr(daemon, "_wait_until_healthy", lambda *a, **k: (None, False))
+
+    result = daemon.cmd_up(_up_args(mode="active", wait_timeout=0.0))
+
+    assert result.exit_code == 1
+    assert result.summary["status"] == "starting"
+    assert result.summary["warnings"]
+    assert "WARNING:" in (result.text or "")
+    assert "mode 'shadow'" in (result.text or "")
 
 
 def test_up_recomputes_warnings_after_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -621,6 +676,39 @@ def test_down_refuses_pid_reused_by_another_process(monkeypatch: pytest.MonkeyPa
 
     result = daemon.cmd_down(_down_args())
     assert result.exit_code == 0
+    assert daemon.read_server_state(8081) is None
+
+
+def test_down_does_not_signal_when_state_port_mismatches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    daemon._write_state(
+        8081,
+        {
+            "pid": 4242,
+            "port": 9999,
+            "host": "127.0.0.1",
+            "preset": None,
+            "mode": "active",
+            "backend": "heuristic",
+            "started_at": "2026-12-11T00:00:00+00:00",
+            "log_path": str(daemon.log_path(8081)),
+            "cmdline": ["python", "-m", "commandkev.cli", "serve"],
+        },
+    )
+    monkeypatch.setattr(daemon, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(daemon, "_is_commandkev_process", lambda pid: True)
+    monkeypatch.setattr(daemon, "probe_health", lambda host, port: None)
+
+    def fail_terminate(pid: int, *, force: bool) -> bool:
+        raise AssertionError("state port mismatch must not be signalled")
+
+    monkeypatch.setattr(daemon, "_terminate", fail_terminate)
+
+    result = daemon.cmd_down(_down_args(port=8081))
+
+    assert result.exit_code == 0
+    assert result.summary["status"] == "stopped"
     assert daemon.read_server_state(8081) is None
 
 
