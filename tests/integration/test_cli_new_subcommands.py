@@ -9,19 +9,38 @@ import pytest
 from kev_live_server import free_port
 
 from commandkev import daemon
-from commandkev.cli import _build_gui_app, build_parser
+from commandkev.cli import _build_gui_app, _default_configs_dir, build_parser
 from commandkev.cli import main as cli_main
 
 pytestmark = pytest.mark.integration
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+
+def _isolate_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Point every state/cache path at ``tmp_path`` and stay offline."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COMMANDKEV_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "kev-cache"))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf-home"))
+    for variable in ("HF_HUB_CACHE", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(variable, raising=False)
 
 
 def test_help_lists_new_subcommands_and_keeps_existing_ones() -> None:
     help_text = build_parser().format_help()
     for name in ("doctor", "up", "down", "status", "logs", "init"):
         assert name in help_text
-    for name in ("extract", "train", "calibrate", "eval", "serve", "gui", "bench", "corpus"):
+    for name in (
+        "extract",
+        "train",
+        "calibrate",
+        "eval",
+        "serve",
+        "pull",
+        "gui",
+        "bench",
+        "corpus",
+    ):
         assert name in help_text
 
 
@@ -82,10 +101,24 @@ def test_cli_up_status_logs_down_round_trip(
 
 
 def test_doctor_json_matches_result_json(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    _isolate_environment(monkeypatch, tmp_path)
     result_path = tmp_path / "doctor.json"
-    rc = cli_main(["doctor", "--json", "--result-json", str(result_path)])
+    rc = cli_main(
+        [
+            "doctor",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(free_port()),
+            "--json",
+            "--result-json",
+            str(result_path),
+        ]
+    )
     assert rc in (0, 1)
     printed = json.loads(capsys.readouterr().out)
     persisted = json.loads(result_path.read_text(encoding="utf-8"))
@@ -160,28 +193,21 @@ def test_gui_passes_cached_preset_dir_even_before_it_exists(
 
     monkeypatch.setattr(registry.Workspace, "create", classmethod(_capture))
 
-    args = build_parser().parse_args(
-        ["gui", "--workspace", str(tmp_path / "ws"), "--configs-dir", str(REPO_ROOT / "configs")]
-    )
+    # No `--configs-dir` and no ./configs below: the bundled package configs are used.
+    args = build_parser().parse_args(["gui", "--workspace", str(tmp_path / "ws")])
     _app, info = _build_gui_app(args)
 
+    expected_configs = _default_configs_dir(None)
+    assert expected_configs is not None
+    assert info["configs_dir"] == str(Path(str(expected_configs)).resolve())
     assert info["presets_dir"] is None
-    assert cache_dir in captured["presets_dirs"]
-    assert Path("artifacts/presets") in captured["presets_dirs"]
+    assert captured["presets_dirs"] == (Path("artifacts/presets"), cache_dir)
     assert captured["presets_cache_dir"] == cache_dir
 
     explicit = tmp_path / "explicit"
     explicit.mkdir()
     args = build_parser().parse_args(
-        [
-            "gui",
-            "--workspace",
-            str(tmp_path / "ws2"),
-            "--configs-dir",
-            str(REPO_ROOT / "configs"),
-            "--presets-dir",
-            str(explicit),
-        ]
+        ["gui", "--workspace", str(tmp_path / "ws2"), "--presets-dir", str(explicit)]
     )
     _build_gui_app(args)
     assert captured["presets_dirs"] == (Path(explicit),)

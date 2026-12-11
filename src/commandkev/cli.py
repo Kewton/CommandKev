@@ -309,7 +309,7 @@ def _cmd_serve(args: argparse.Namespace) -> dict[str, Any]:
         if updates:
             cfg = cfg.model_copy(update=updates)
 
-    if args.preset or args.weights:
+    if cfg.weights_path or cfg.backend != "heuristic":
         print(
             f"Loading backend / backbone (`{cfg.backbone.backbone_id}`) ...",
             file=sys.stderr,
@@ -396,7 +396,7 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     cfg = cfg.model_copy(update=updates)
 
     cache_dir = default_presets_cache_dir()
-    if args.presets_dir is not None:
+    if args.presets_dir:
         presets_dirs: tuple[Path, ...] = (Path(args.presets_dir),)
     else:
         presets_dirs = (Path("artifacts/presets"), cache_dir)
