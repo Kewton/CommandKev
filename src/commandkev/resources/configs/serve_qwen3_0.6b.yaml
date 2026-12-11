@@ -1,0 +1,38 @@
+# CommandKev Fast Signal Lane serving preset (`Qwen/Qwen3-0.6B-Base`, auto backend)
+backend: auto
+mode: active
+timeout_ms: 300
+max_concurrent_forwards: 2
+session_ttl_seconds: 1800.0
+max_sessions: 256
+max_failed_attempts: 32
+session_aggregation: weighted
+session_decay_factor: 0.75
+repeat_failure_threshold: 0.7
+scope_drift_threshold: 0.7
+stale_gap_penalty: 0.15
+dual_score_session_weight: 0.20
+
+backbone:
+  kind: auto
+  backbone_id: Qwen/Qwen3-0.6B-Base
+  hidden_size: 1024
+  max_tokens: 128
+  truncation_strategy: head_tail
+  micro_batch_size: 24
+  device: auto
+
+adapter:
+  hidden_size: 64
+  intermediate_size: 128
+  num_attention_heads: 4
+  num_key_value_heads: 4
+  head_dim: 16
+  chunk_sizes: [4, 4]
+  encoder_layers_per_level: [1, 1]
+  max_position_embeddings: 256
+  feature_dropout: 0.25
+  l2_normalize_input: false
+  rope_theta: 10000.0
+  rope_scaling: none
+  rope_scale_factor: 1.0

@@ -79,6 +79,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "commandkev.gui" = ["static/*.html", "static/*.js", "static/*.css"]
+"commandkev.resources.configs" = ["*.yaml", "*.yml"]
 
 [tool.ruff]
 line-length = 100
