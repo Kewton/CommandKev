@@ -1,4 +1,4 @@
-"""Lightweight, dependency-free HTTP client for the CommandKev `/v1/kev/*` API.
+"""Lightweight HTTP client for the CommandKev `/v1/kev/*` API (minimal dependencies).
 
 Designed to be embedded into AI coding agents:
 
@@ -21,8 +21,9 @@ Designed to be embedded into AI coding agents:
   Invalid *arguments* (e.g. an unknown ``event_type``) always raise ``pydantic.ValidationError``
   before any request is sent.
 
-* **Standard library only** — the sync client uses ``urllib.request``; the async client runs
-  the same calls in a worker thread via ``asyncio.to_thread``.
+* **Minimal dependencies** — the HTTP transport is standard library only
+  (``urllib.request``); the async client runs the same calls in a worker thread via
+  ``asyncio.to_thread``. Response schema validation uses ``pydantic``.
 
 * **Configuration** — ``base_url`` / ``timeout`` arguments, or the ``COMMANDKEV_BASE_URL`` /
   ``COMMANDKEV_TIMEOUT`` environment variables. Both ``http://127.0.0.1:8081`` and
@@ -188,7 +189,7 @@ def _parse(model: type[_M], data: Any) -> _M:
 
 
 class KevClient:
-    """Synchronous CommandKev client (standard library only, Fail-Open by default).
+    """Synchronous CommandKev client (standard-library HTTP transport, Fail-Open by default).
 
     Args:
         base_url: Server root or ``.../v1/kev`` URL (default: ``$COMMANDKEV_BASE_URL`` or

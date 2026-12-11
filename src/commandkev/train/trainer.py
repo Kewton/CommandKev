@@ -19,6 +19,7 @@ from ..data.dataset import (
     build_guard_micro_batches,
     build_span_micro_batches,
 )
+from ..deps import convert_import_error
 from ..schemas import GuardTrainingExample, SpanTrainingExample
 
 _EVAL_ONLY_KEYS = frozenset(
@@ -112,7 +113,17 @@ def build_trainable_backend(
     resolved = select_backend_name(backend_name)
     backbone = build_backbone(cfg.backbone, preferred_backend=resolved)
     if resolved == "mlx":
-        from ..backends.mlx_backend import MlxSignalBackend
+        try:
+            from ..backends.mlx_backend import MlxSignalBackend
+        except ModuleNotFoundError as exc:
+            missing = convert_import_error(
+                exc,
+                purpose="'kev train / calibrate / eval / bench'",
+                extra="mlx",
+            )
+            if missing is not None:
+                raise missing from exc
+            raise
 
         return MlxSignalBackend(
             cfg.adapter,
@@ -120,7 +131,18 @@ def build_trainable_backend(
             head_specs=dict(cfg.heads),
             seed=cfg.training.seed,
         )
-    from ..backends.torch_backend import TorchSignalBackend
+
+    try:
+        from ..backends.torch_backend import TorchSignalBackend
+    except ModuleNotFoundError as exc:
+        missing = convert_import_error(
+            exc,
+            purpose="'kev train / calibrate / eval / bench'",
+            extra="torch",
+        )
+        if missing is not None:
+            raise missing from exc
+        raise
 
     return TorchSignalBackend(
         cfg.adapter,

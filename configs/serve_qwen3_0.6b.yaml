@@ -1,5 +1,5 @@
-# CommandKev Fast Signal Lane serving preset (`Qwen/Qwen3-0.6B-Base`, MlxNativeBackbone)
-backend: mlx
+# CommandKev Fast Signal Lane serving preset (`Qwen/Qwen3-0.6B-Base`, auto backend)
+backend: auto
 mode: active
 timeout_ms: 300
 max_concurrent_forwards: 2
@@ -34,8 +34,5 @@ adapter:
   feature_dropout: 0.25
   l2_normalize_input: false
   rope_theta: 10000.0
-  rope_scaling_type: none
+  rope_scaling: none
   rope_scale_factor: 1.0
-  chunker_type: concat
-  pooling_type: mean
-  use_level_fusion: true
