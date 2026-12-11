@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from commandkev.cli import _build_gui_app, build_parser
+from commandkev.gui import registry as reg
 
 pytestmark = pytest.mark.integration
 
@@ -68,3 +70,25 @@ def test_serve_preset_remains_cross_platform() -> None:
 
     cfg = load_serve_config(REPO_ROOT / "configs" / "serve_qwen3_0.6b.yaml")
     assert cfg.backend == "auto"
+
+
+def test_empty_configs_dir_is_treated_as_none(tmp_path: Path) -> None:
+    workspace = reg.Workspace.create(tmp_path / "ws", configs_dir="")
+    assert workspace.configs_dir is None
+
+
+def test_workspace_accepts_non_path_traversable(tmp_path: Path) -> None:
+    archive = tmp_path / "presets.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("configs/train_custom.yaml", "training:\n  epochs: 2\n")
+        zf.writestr("configs/serve_custom.yaml", "mode: active\n")
+
+    workspace = reg.Workspace.create(tmp_path / "ws", configs_dir=zipfile.Path(archive, "configs/"))
+    assert {preset["name"] for preset in reg.list_config_presets(workspace)} == {
+        "train_custom.yaml",
+        "serve_custom.yaml",
+    }
+    path = reg.resolve_config_preset(workspace, "train_custom.yaml")
+    assert "epochs: 2" in path.read_text(encoding="utf-8")
+    with pytest.raises(reg.NotFoundError):
+        reg.resolve_config_preset(workspace, "missing.yaml")

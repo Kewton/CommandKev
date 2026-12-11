@@ -11,7 +11,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 import numpy as np
 
 from ..config import BackboneConfig
-from ..deps import MissingDependencyError, convert_import_error
+from ..deps import convert_import_error
 
 logger = logging.getLogger(__name__)
 
@@ -263,12 +263,11 @@ class MlxNativeBackbone:
         try:
             import mlx.core as mx
             import mlx_lm
-        except ImportError as exc:
+        except ModuleNotFoundError as exc:
             missing = convert_import_error(
                 exc,
                 purpose="the MLX backbone",
                 extra="mlx",
-                fallback_module="mlx",
             )
             if missing is not None:
                 raise missing from exc
@@ -437,12 +436,11 @@ class HuggingFaceBackbone:
         try:
             import torch
             from transformers import AutoModel, AutoTokenizer
-        except ImportError as exc:
+        except ModuleNotFoundError as exc:
             missing = convert_import_error(
                 exc,
                 purpose="the HuggingFace backbone",
                 extra="torch",
-                fallback_module="torch",
             )
             if missing is not None:
                 raise missing from exc
@@ -635,12 +633,8 @@ def build_backbone(
         )
     if cfg.kind == "auto":
         if preferred_backend == "mlx":
-            if not _mlx_lm_available():
-                raise MissingDependencyError(
-                    "mlx_lm",
-                    purpose="the MLX backbone (--backend mlx)",
-                    extra="mlx",
-                )
+            # Explicit MLX request: let MlxNativeBackbone report the exact missing
+            # package instead of silently loading the PyTorch backbone.
             return MlxNativeBackbone(
                 cfg.backbone_id,
                 model_path=cfg.model_path,

@@ -9,6 +9,7 @@ import yaml
 
 from commandkev import __version__
 from commandkev.config import load_serve_config, load_train_config
+from commandkev.schemas import AdapterConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIGS_DIR = REPO_ROOT / "configs"
@@ -53,6 +54,7 @@ def test_serve_qwen3_uses_auto_backend_and_current_adapter_keys() -> None:
         assert data["backend"] == "auto"
         adapter = data["adapter"]
         assert not (set(adapter) & LEGACY_ADAPTER_KEYS)
+        assert set(adapter) <= set(AdapterConfig.model_fields)
         assert adapter["rope_scaling"] == "none"
         # The numerical value is intentionally unchanged (see Issue #30 scope).
         assert adapter["rope_theta"] == 10000.0

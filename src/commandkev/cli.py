@@ -58,10 +58,8 @@ def _build_serving_backend(cfg: ServeConfig) -> Any:
     if resolved == "mlx":
         try:
             from .backends.mlx_backend import MlxSignalBackend
-        except ImportError as exc:
-            missing = convert_import_error(
-                exc, purpose="'kev serve'", extra="mlx", fallback_module="mlx"
-            )
+        except ModuleNotFoundError as exc:
+            missing = convert_import_error(exc, purpose="'kev serve'", extra="mlx")
             if missing is not None:
                 raise missing from exc
             raise
@@ -70,10 +68,8 @@ def _build_serving_backend(cfg: ServeConfig) -> Any:
     else:
         try:
             from .backends.torch_backend import TorchSignalBackend
-        except ImportError as exc:
-            missing = convert_import_error(
-                exc, purpose="'kev serve'", extra="torch", fallback_module="torch"
-            )
+        except ModuleNotFoundError as exc:
+            missing = convert_import_error(exc, purpose="'kev serve'", extra="torch")
             if missing is not None:
                 raise missing from exc
             raise
@@ -321,9 +317,8 @@ def _bundled_configs_dir() -> Any:
         resource = files("commandkev.resources.configs")
     except ImportError:
         return None
-    direct = Path(str(resource))
-    if direct.is_dir():
-        return direct
+    if isinstance(resource, os.PathLike):
+        return Path(resource)
     return resource
 
 
@@ -708,7 +703,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--config", default=None, help="YAML ServeConfig (mode, timeout_ms, thresholds, ...)"
     )
     p_gui.add_argument(
-        "--configs-dir", default=None, help="Training config presets dir (default ./configs)"
+        "--configs-dir",
+        default=None,
+        help=(
+            "Training config presets dir (default ./configs if present, else the bundled "
+            "package presets)"
+        ),
     )
     p_gui.add_argument(
         "--presets-dir",

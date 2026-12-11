@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import builtins
+import importlib
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
 import commandkev.backends.backbone as backbone_mod
 import commandkev.cli as cli_mod
+import commandkev.presets as presets_mod
 from commandkev.backends.backbone import HuggingFaceBackbone, build_backbone
 from commandkev.cli import _build_serving_backend
 from commandkev.config import BackboneConfig, ServeConfig, TrainConfig
@@ -37,6 +40,41 @@ def _block_import(monkeypatch: pytest.MonkeyPatch, *names: str) -> Iterator[None
     yield
 
 
+def _install_fake_transformers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake only the HuggingFace loaders so the real backbone class is exercised."""
+    import transformers
+
+    class FakeTokenizer:
+        pad_token = "<pad>"
+        eos_token = "</s>"
+        pad_token_id = 0
+        eos_token_id = 1
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            return cls()
+
+    class FakeModel:
+        def __init__(self) -> None:
+            self.config = SimpleNamespace(hidden_size=1024)
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            return cls()
+
+        def eval(self):
+            return self
+
+        def parameters(self):
+            return []
+
+        def to(self, device):
+            return self
+
+    monkeypatch.setattr(transformers, "AutoTokenizer", FakeTokenizer)
+    monkeypatch.setattr(transformers, "AutoModel", FakeModel)
+
+
 def test_missing_dependency_is_runtime_error_with_install_hint() -> None:
     exc = MissingDependencyError("uvicorn", purpose="'kev serve'", extra="server")
     assert isinstance(exc, RuntimeError)
@@ -49,6 +87,34 @@ def test_missing_dependency_is_runtime_error_with_install_hint() -> None:
 def test_convert_import_error_ignores_unrelated_modules() -> None:
     exc = ModuleNotFoundError("No module named 'sklearn'", name="sklearn")
     assert convert_import_error(exc, purpose="an unrelated backend") is None
+
+
+def test_convert_import_error_ignores_plain_import_error() -> None:
+    # A version mismatch raises ImportError (not ModuleNotFoundError) even though it
+    # carries the optional package name; it must not be reported as a missing extra.
+    exc = ImportError("cannot import name 'AutoModel' from 'transformers'", name="transformers")
+    assert not isinstance(exc, ModuleNotFoundError)
+    assert convert_import_error(exc, purpose="the HuggingFace backbone") is None
+
+
+def test_convert_import_error_ignores_nameless_error() -> None:
+    exc = ModuleNotFoundError("No module named something")
+    assert exc.name is None
+    assert convert_import_error(exc, purpose="an unknown backend") is None
+
+
+def test_require_dependency_reraises_unrelated_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_import_module = importlib.import_module
+
+    def guarded(name: str, package: str | None = None):
+        if name == "sklearn":
+            raise ModuleNotFoundError("No module named 'sklearn'", name="sklearn")
+        return real_import_module(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", guarded)
+    with pytest.raises(ModuleNotFoundError) as info:
+        require_dependency("sklearn", purpose="an unrelated backend")
+    assert info.value.name == "sklearn"
 
 
 def test_huggingface_backbone_reports_missing_transformers(
@@ -73,8 +139,7 @@ def test_huggingface_backbone_reports_missing_torch(
 def test_explicit_mlx_backbone_does_not_fall_back_to_torch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(backbone_mod, "_mlx_lm_available", lambda: False)
-    with pytest.raises(MissingDependencyError) as info:
+    with _block_import(monkeypatch, "mlx_lm"), pytest.raises(MissingDependencyError) as info:
         build_backbone(
             BackboneConfig(kind="auto", backbone_id="Qwen/Qwen3-0.6B-Base"),
             preferred_backend="mlx",
@@ -86,26 +151,24 @@ def test_explicit_mlx_backbone_does_not_fall_back_to_torch(
 
 
 def test_auto_backend_falls_back_to_huggingface(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeHuggingFace:
-        def __init__(self, *args, **kwargs) -> None:
-            self.backbone_id = args[0]
-
+    _install_fake_transformers(monkeypatch)
     monkeypatch.setattr(backbone_mod, "_mlx_lm_available", lambda: False)
-    monkeypatch.setattr(backbone_mod, "HuggingFaceBackbone", FakeHuggingFace)
-    backbone = build_backbone(BackboneConfig(kind="auto"), preferred_backend="auto")
-    assert isinstance(backbone, FakeHuggingFace)
+    with _block_import(monkeypatch, "datasets"):
+        backbone = build_backbone(BackboneConfig(kind="auto"), preferred_backend="auto")
+    assert isinstance(backbone, HuggingFaceBackbone)
 
 
-def test_auto_backend_with_torch_preference_returns_huggingface(
+def test_auto_backend_with_torch_preference_returns_real_huggingface(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FakeHuggingFace:
-        def __init__(self, *args, **kwargs) -> None:
-            self.backbone_id = args[0]
-
-    monkeypatch.setattr(backbone_mod, "HuggingFaceBackbone", FakeHuggingFace)
-    backbone = build_backbone(BackboneConfig(kind="auto"), preferred_backend="torch")
-    assert isinstance(backbone, FakeHuggingFace)
+    _install_fake_transformers(monkeypatch)
+    with _block_import(monkeypatch, "datasets"):
+        backbone = build_backbone(
+            BackboneConfig(kind="auto", backbone_id="Qwen/Qwen3-0.6B-Base"),
+            preferred_backend="torch",
+        )
+    assert isinstance(backbone, HuggingFaceBackbone)
+    assert backbone.hidden_size == 1024
 
 
 def test_require_dependency_reports_missing_module(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,11 +195,35 @@ def test_cli_main_reports_missing_dependency_without_traceback(
 def test_serve_checks_server_extras_before_preset_download(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    def fail_ensure_preset(*args, **kwargs):
+        raise AssertionError("ensure_preset must not run before dependency checks")
+
+    monkeypatch.setattr(presets_mod, "ensure_preset", fail_ensure_preset)
     monkeypatch.setitem(sys.modules, "uvicorn", None)
     assert cli_mod.main(["serve", "--preset", "qwen3-0.6b"]) == 1
     message = capsys.readouterr().err
     assert "uvicorn" in message
     assert "commandkev[" in message
+
+
+def test_gui_reports_missing_uvicorn(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path
+) -> None:
+    monkeypatch.setitem(sys.modules, "uvicorn", None)
+    assert cli_mod.main(["gui", "--workspace", str(tmp_path / "ws")]) == 1
+    message = capsys.readouterr().err
+    assert "uvicorn" in message
+    assert "'kev gui'" in message
+
+
+def test_gui_reports_missing_fastapi(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path
+) -> None:
+    monkeypatch.setitem(sys.modules, "fastapi", None)
+    assert cli_mod.main(["gui", "--workspace", str(tmp_path / "ws")]) == 1
+    message = capsys.readouterr().err
+    assert "fastapi" in message
+    assert "'kev gui'" in message
 
 
 def test_trainable_backend_reports_missing_torch(monkeypatch: pytest.MonkeyPatch) -> None:

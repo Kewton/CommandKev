@@ -160,7 +160,7 @@ class Workspace:
         configs_dir: str | Path | Traversable | None = None,
         presets_dir: str | Path | None = None,
     ) -> Workspace:
-        if configs_dir is None:
+        if not configs_dir:
             resolved_configs: Path | Traversable | None = None
         elif isinstance(configs_dir, (str, os.PathLike)):
             resolved_configs = Path(configs_dir).resolve()

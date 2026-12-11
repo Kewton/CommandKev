@@ -115,12 +115,11 @@ def build_trainable_backend(
     if resolved == "mlx":
         try:
             from ..backends.mlx_backend import MlxSignalBackend
-        except ImportError as exc:
+        except ModuleNotFoundError as exc:
             missing = convert_import_error(
                 exc,
                 purpose="'kev train / calibrate / eval / bench'",
                 extra="mlx",
-                fallback_module="mlx",
             )
             if missing is not None:
                 raise missing from exc
@@ -135,12 +134,11 @@ def build_trainable_backend(
 
     try:
         from ..backends.torch_backend import TorchSignalBackend
-    except ImportError as exc:
+    except ModuleNotFoundError as exc:
         missing = convert_import_error(
             exc,
             purpose="'kev train / calibrate / eval / bench'",
             extra="torch",
-            fallback_module="torch",
         )
         if missing is not None:
             raise missing from exc

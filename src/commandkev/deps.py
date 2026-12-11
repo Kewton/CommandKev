@@ -69,26 +69,27 @@ def convert_import_error(
     *,
     purpose: str,
     extra: str | None = None,
-    fallback_module: str | None = None,
 ) -> MissingDependencyError | None:
-    """Translate an ``ImportError`` for a known optional package into a guided error.
+    """Translate a missing optional package into a guided error.
 
-    Returns ``None`` for unrelated imports so callers can re-raise the original error.
-    ``fallback_module`` is used when the exception does not carry a package name (for
-    example ``sys.modules[name] = None`` produces a name-less ``ImportError``).
+    Only ``ModuleNotFoundError`` whose top-level ``name`` maps to a declared extra is
+    converted. A plain ``ImportError`` (for example a version mismatch while importing
+    an installed package) and unrelated modules are left to the caller to re-raise.
     """
-    name = getattr(exc, "name", None)
-    module = name.split(".")[0] if name else fallback_module
-    if module in PACKAGE_EXTRAS:
-        return MissingDependencyError(module, purpose=purpose, extra=extra)
-    return None
+    if not isinstance(exc, ModuleNotFoundError) or not exc.name:
+        return None
+    module = exc.name.split(".")[0]
+    if module not in PACKAGE_EXTRAS:
+        return None
+    return MissingDependencyError(module, purpose=purpose, extra=extra)
 
 
 def require_dependency(module: str, *, purpose: str, extra: str | None = None) -> ModuleType:
     """Import an optional module, converting a missing dependency into a guided error."""
     try:
         return importlib.import_module(module)
-    except ImportError as exc:
-        top_level = module.split(".")[0]
-        resolved = top_level if top_level in PACKAGE_EXTRAS else module
-        raise MissingDependencyError(resolved, purpose=purpose, extra=extra) from exc
+    except ModuleNotFoundError as exc:
+        missing = convert_import_error(exc, purpose=purpose, extra=extra)
+        if missing is not None:
+            raise missing from exc
+        raise
