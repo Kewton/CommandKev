@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,6 +15,7 @@ import numpy as np
 
 from .backends.backbone import build_backbone
 from .backends.heuristic import HeuristicBackend
+from .cli_result import CliResult
 from .config import ServeConfig, TrainConfig, load_serve_config, load_train_config
 from .core.engine import CommandKevEngine
 from .data import (
@@ -34,6 +36,7 @@ from .data import (
     save_traces_jsonl,
     split_by_group,
 )
+from .deps import MissingDependencyError, convert_import_error, require_dependency
 from .schemas import SpanItem
 from .train import calibrate_weights, evaluate_weights, select_backend_name, train_model
 
@@ -53,11 +56,27 @@ def _build_serving_backend(cfg: ServeConfig) -> Any:
     resolved = select_backend_name("auto" if cfg.backend == "heuristic" else cfg.backend)
     backbone = build_backbone(cfg.backbone, preferred_backend=resolved)
     if resolved == "mlx":
-        from .backends.mlx_backend import MlxSignalBackend
+        try:
+            from .backends.mlx_backend import MlxSignalBackend
+        except ImportError as exc:
+            missing = convert_import_error(
+                exc, purpose="'kev serve'", extra="mlx", fallback_module="mlx"
+            )
+            if missing is not None:
+                raise missing from exc
+            raise
 
         backend: Any = MlxSignalBackend(cfg.adapter, backbone=backbone, head_specs={})
     else:
-        from .backends.torch_backend import TorchSignalBackend
+        try:
+            from .backends.torch_backend import TorchSignalBackend
+        except ImportError as exc:
+            missing = convert_import_error(
+                exc, purpose="'kev serve'", extra="torch", fallback_module="torch"
+            )
+            if missing is not None:
+                raise missing from exc
+            raise
 
         backend = TorchSignalBackend(cfg.adapter, backbone=backbone, head_specs={})
 
@@ -226,6 +245,8 @@ def _cmd_eval(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_serve(args: argparse.Namespace) -> dict[str, Any]:
+    require_dependency("uvicorn", purpose="'kev serve'", extra="server")
+    require_dependency("fastapi", purpose="'kev serve'", extra="server")
     import uvicorn
 
     from .presets import build_serve_config_for_preset, ensure_preset
@@ -292,6 +313,29 @@ def _default_dir(explicit: str | None, fallback: str) -> str | None:
     return fallback if Path(fallback).is_dir() else None
 
 
+def _bundled_configs_dir() -> Any:
+    """Return the config preset directory bundled in the package (Path or Traversable)."""
+    from importlib.resources import files
+
+    try:
+        resource = files("commandkev.resources.configs")
+    except ImportError:
+        return None
+    direct = Path(str(resource))
+    if direct.is_dir():
+        return direct
+    return resource
+
+
+def _default_configs_dir(explicit: str | None) -> Any:
+    """Resolve config presets: explicit, then `./configs`, then the bundled wheel data."""
+    if explicit:
+        return explicit
+    if Path("configs").is_dir():
+        return "configs"
+    return _bundled_configs_dir()
+
+
 def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     """Build the GUI FastAPI app from CLI args (separated from uvicorn for testability)."""
     from .gui.app import DEFAULT_ALLOWED_HOSTS, create_gui_app
@@ -329,7 +373,7 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
 
     workspace = Workspace.create(
         args.workspace,
-        configs_dir=_default_dir(args.configs_dir, "configs"),
+        configs_dir=_default_configs_dir(args.configs_dir),
         presets_dir=presets_dir,
     )
     if model_id:
@@ -368,8 +412,8 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
 
 
 def _cmd_gui(args: argparse.Namespace) -> dict[str, Any]:
-    import sys
-
+    require_dependency("uvicorn", purpose="'kev gui'", extra="server")
+    require_dependency("fastapi", purpose="'kev gui'", extra="server")
     import uvicorn
 
     app, info = _build_gui_app(args)
@@ -533,6 +577,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--result-json",
         default=None,
         help="Optional path to also write the command summary JSON (atomic write)",
+    )
+    common.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the machine-readable summary instead of human-readable text",
     )
     split_opt = argparse.ArgumentParser(add_help=False)
     split_opt.add_argument(
@@ -750,7 +799,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         "bench": _cmd_bench,
         "corpus": _cmd_corpus,
     }
-    summary = handlers[args.subcommand](args)
+    try:
+        summary = handlers[args.subcommand](args)
+    except MissingDependencyError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if isinstance(summary, CliResult):
+        if getattr(args, "result_json", None):
+            _write_result_json(args.result_json, summary.summary)
+        if getattr(args, "json", False) or summary.text is None:
+            print(json.dumps(summary.summary, indent=2, ensure_ascii=False))
+        else:
+            print(summary.text)
+        return summary.exit_code
     if getattr(args, "result_json", None):
         _write_result_json(args.result_json, summary)
     print(json.dumps(summary, indent=2, ensure_ascii=False))

@@ -11,6 +11,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 import numpy as np
 
 from ..config import BackboneConfig
+from ..deps import MissingDependencyError, convert_import_error
 
 logger = logging.getLogger(__name__)
 
@@ -263,10 +264,15 @@ class MlxNativeBackbone:
             import mlx.core as mx
             import mlx_lm
         except ImportError as exc:
-            raise RuntimeError(
-                "MlxNativeBackbone requires `mlx` and `mlx-lm` "
-                "(install with `uv sync --extra mlx`)."
-            ) from exc
+            missing = convert_import_error(
+                exc,
+                purpose="the MLX backbone",
+                extra="mlx",
+                fallback_module="mlx",
+            )
+            if missing is not None:
+                raise missing from exc
+            raise
 
         self._mx: Any = mx
         self.backbone_id = model_id
@@ -432,10 +438,15 @@ class HuggingFaceBackbone:
             import torch
             from transformers import AutoModel, AutoTokenizer
         except ImportError as exc:
-            raise RuntimeError(
-                "HuggingFaceBackbone requires `torch` and `transformers` "
-                "(install with `uv sync --extra torch --extra train`)."
-            ) from exc
+            missing = convert_import_error(
+                exc,
+                purpose="the HuggingFace backbone",
+                extra="torch",
+                fallback_module="torch",
+            )
+            if missing is not None:
+                raise missing from exc
+            raise
 
         self._torch: Any = torch
         if device == "auto":
@@ -623,7 +634,21 @@ def build_backbone(
             micro_batch_size=cfg.micro_batch_size,
         )
     if cfg.kind == "auto":
-        if preferred_backend in ("mlx", "auto") and _mlx_lm_available():
+        if preferred_backend == "mlx":
+            if not _mlx_lm_available():
+                raise MissingDependencyError(
+                    "mlx_lm",
+                    purpose="the MLX backbone (--backend mlx)",
+                    extra="mlx",
+                )
+            return MlxNativeBackbone(
+                cfg.backbone_id,
+                model_path=cfg.model_path,
+                max_tokens=cfg.max_tokens,
+                truncation_strategy=cfg.truncation_strategy,
+                micro_batch_size=cfg.micro_batch_size,
+            )
+        if preferred_backend == "auto" and _mlx_lm_available():
             return MlxNativeBackbone(
                 cfg.backbone_id,
                 model_path=cfg.model_path,

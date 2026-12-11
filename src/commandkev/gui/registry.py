@@ -21,6 +21,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
@@ -148,7 +149,7 @@ class Workspace:
     """Resolved workspace roots used by the GUI."""
 
     root: Path
-    configs_dir: Path | None = None
+    configs_dir: Path | Traversable | None = None
     presets_dir: Path | None = None
 
     @classmethod
@@ -156,12 +157,18 @@ class Workspace:
         cls,
         root: str | Path,
         *,
-        configs_dir: str | Path | None = None,
+        configs_dir: str | Path | Traversable | None = None,
         presets_dir: str | Path | None = None,
     ) -> Workspace:
+        if configs_dir is None:
+            resolved_configs: Path | Traversable | None = None
+        elif isinstance(configs_dir, (str, os.PathLike)):
+            resolved_configs = Path(configs_dir).resolve()
+        else:
+            resolved_configs = configs_dir
         ws = cls(
             root=Path(root).resolve(),
-            configs_dir=Path(configs_dir).resolve() if configs_dir else None,
+            configs_dir=resolved_configs,
             presets_dir=Path(presets_dir).resolve() if presets_dir else None,
         )
         ws.ensure()
@@ -540,11 +547,21 @@ def _classify_config(data: Any) -> str:
     return "unknown"
 
 
+def _config_preset_files(configs_dir: Path | Traversable) -> list[Path | Traversable]:
+    """List YAML preset files in a real directory or a packaged `Traversable`."""
+    if isinstance(configs_dir, Path):
+        return sorted(configs_dir.glob("*.y*ml"))
+    return sorted(
+        (child for child in configs_dir.iterdir() if child.name.endswith((".yaml", ".yml"))),
+        key=lambda child: child.name,
+    )
+
+
 def list_config_presets(ws: Workspace) -> list[dict[str, Any]]:
     if ws.configs_dir is None or not ws.configs_dir.is_dir():
         return []
     out: list[dict[str, Any]] = []
-    for path in sorted(ws.configs_dir.glob("*.y*ml")):
+    for path in _config_preset_files(ws.configs_dir):
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
@@ -562,12 +579,15 @@ def list_config_presets(ws: Workspace) -> list[dict[str, Any]]:
     return out
 
 
-def resolve_config_preset(ws: Workspace, name: str) -> Path:
+def resolve_config_preset(ws: Workspace, name: str) -> Path | Traversable:
     if ws.configs_dir is None:
         raise NotFoundError("No configs directory configured")
     if not NAME_RE.fullmatch(name) or not name.endswith((".yaml", ".yml")):
         raise RegistryError(f"Invalid config preset name {name!r}")
-    path = ensure_within(ws.configs_dir, ws.configs_dir / name)
+    if isinstance(ws.configs_dir, Path):
+        path: Path | Traversable = ensure_within(ws.configs_dir, ws.configs_dir / name)
+    else:
+        path = ws.configs_dir / name
     if not path.is_file():
         raise NotFoundError(f"Config preset not found: {name}")
     return path
