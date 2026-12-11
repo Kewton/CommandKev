@@ -75,16 +75,46 @@ def _write_state(port: int, payload: dict[str, Any]) -> Path:
     directory = ensure_state_dir()
     path = directory / STATE_TEMPLATE.format(port=port)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    with contextlib.suppress(OSError):
-        os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2))
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     return path
 
 
 def _remove_state(port: int) -> None:
     with contextlib.suppress(OSError):
         state_path(port).unlink()
+
+
+def _remove_state_if_pid(port: int, pid: int) -> None:
+    state = read_server_state(port)
+    if state is not None and state.get("pid") == pid:
+        _remove_state(port)
+
+
+def _update_state_from_health(port: int, health: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Persist the backend/mode actually reported by a healthy server."""
+    state = read_server_state(port)
+    if state is None or health is None:
+        return state
+    changed = False
+    mode = health.get("mode")
+    backend = health.get("backend")
+    if isinstance(mode, str) and state.get("mode") != mode:
+        state["mode"] = mode
+        changed = True
+    if isinstance(backend, str) and state.get("backend") != backend:
+        state["backend"] = backend
+        changed = True
+    if changed:
+        _write_state(port, state)
+    return state
 
 
 # ---------------------------------------------------------------------------
@@ -156,15 +186,23 @@ def _pid_alive(pid: int) -> bool:
 
 def _pid_alive_windows(pid: int) -> bool:
     import ctypes
+    from ctypes import wintypes
 
     process_query_limited_information = 0x1000
     still_active = 259
-    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
     handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
     if not handle:
         return False
     try:
-        exit_code = ctypes.c_ulong()
+        exit_code = wintypes.DWORD()
         if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
             return False
         return exit_code.value == still_active
@@ -195,7 +233,12 @@ def _process_cmdline(pid: int) -> str | None:
 
 
 def _is_commandkev_process(pid: int) -> bool:
-    """Return whether ``pid`` looks like a CommandKev process (guards against PID reuse)."""
+    """Return whether ``pid`` runs the ``kev serve`` server (guards against PID reuse).
+
+    The command line must contain the ``serve`` subcommand and either a
+    ``commandkev`` module (``python -m commandkev.cli serve``) or a ``kev``
+    executable. Hook processes such as ``kev_hook.py`` are not servers.
+    """
     if os.name == "nt":
         return _pid_alive(pid)
     cmdline = _process_cmdline(pid)
@@ -205,26 +248,41 @@ def _is_commandkev_process(pid: int) -> bool:
         tokens = shlex.split(cmdline)
     except ValueError:
         tokens = cmdline.split()
-    for token in tokens:
-        if "commandkev" in token or Path(token).name in {"kev", "kev_hook.py"}:
-            return True
-    return False
+    if "serve" not in tokens:
+        return False
+    has_commandkev_module = any("commandkev" in token for token in tokens)
+    has_kev_executable = any(Path(token).name == "kev" for token in tokens)
+    return has_commandkev_module or has_kev_executable
 
 
-def _state_is_managed(state: dict[str, Any] | None) -> bool:
+def _state_is_managed(state: dict[str, Any] | None, port: int) -> bool:
     if state is None:
+        return False
+    if state.get("port") != port:
         return False
     pid = state.get("pid")
     return isinstance(pid, int) and _pid_alive(pid) and _is_commandkev_process(pid)
 
 
-def _terminate(pid: int, *, force: bool) -> None:
+def _terminate(pid: int, *, force: bool) -> bool:
+    """Send SIGTERM/SIGKILL; return ``False`` when the signal could not be delivered."""
     name = "SIGKILL" if force else "SIGTERM"
     sig = getattr(signal, name, signal.SIGTERM)
     try:
         os.kill(pid, sig)
-    except (ProcessLookupError, PermissionError, OSError):
-        return
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    except OSError:
+        return False
+    return True
+
+
+def _process_running(pid: int, proc: subprocess.Popen | None) -> bool:
+    if proc is not None:
+        return proc.poll() is None
+    return _pid_alive(pid)
 
 
 def _reap(pid: int, proc: subprocess.Popen | None, timeout: float) -> None:
@@ -239,30 +297,35 @@ def _reap(pid: int, proc: subprocess.Popen | None, timeout: float) -> None:
         time.sleep(0.05)
 
 
-def _stop_process(pid: int, timeout: float, *, force: bool) -> str:
-    """Send SIGTERM (or SIGKILL with ``force``), escalating on timeout; return outcome."""
-    proc = _LAUNCHED.get(pid)
-    _terminate(pid, force=force)
-    if force:
-        _reap(pid, proc, 5.0)
-        _LAUNCHED.pop(pid, None)
-        return "killed"
+def _stop_process(pid: int, timeout: float, *, force: bool) -> tuple[str, bool]:
+    """Send SIGTERM (SIGKILL with ``force``), escalating on timeout.
 
+    Returns ``(outcome, still_running)``. ``still_running`` is true when the
+    process survived SIGKILL, so the caller must keep the state file.
+    """
+    proc = _LAUNCHED.get(pid)
+    if force:
+        _terminate(pid, force=True)
+        _reap(pid, proc, 5.0)
+        still_running = _process_running(pid, proc)
+        if not still_running:
+            _LAUNCHED.pop(pid, None)
+        return "killed", still_running
+
+    _terminate(pid, force=False)
     deadline = time.monotonic() + max(timeout, 0.0)
     while time.monotonic() < deadline:
-        if proc is not None:
-            if proc.poll() is not None:
-                _LAUNCHED.pop(pid, None)
-                return "terminated"
-        elif not _pid_alive(pid):
+        if not _process_running(pid, proc):
             _LAUNCHED.pop(pid, None)
-            return "terminated"
+            return "terminated", False
         time.sleep(0.05)
 
     _terminate(pid, force=True)
     _reap(pid, proc, 5.0)
-    _LAUNCHED.pop(pid, None)
-    return "killed"
+    still_running = _process_running(pid, proc)
+    if not still_running:
+        _LAUNCHED.pop(pid, None)
+    return "killed", still_running
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +378,9 @@ def _spawn_server(args: argparse.Namespace) -> tuple[subprocess.Popen, Path]:
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = source_root if not existing else os.pathsep.join([source_root, existing])
     options: dict[str, Any] = {}
-    if os.name != "nt":
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
         options["start_new_session"] = True
     try:
         proc = subprocess.Popen(
@@ -349,18 +414,25 @@ def _wait_until_healthy(
     timeout: float,
     *,
     proc: subprocess.Popen | None,
+    pid: int | None = None,
+    quiet: bool = False,
     interval: float = 0.2,
     progress_every: float = 5.0,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Poll health until timeout; return ``(payload, crashed)``.
 
-    ``crashed`` is true when the child process exited before becoming healthy.
+    ``crashed`` is true when the child process exited before becoming healthy. A
+    server started by another process (``proc is None``) is checked with ``pid``.
+    Progress goes to stderr so ``--json`` output on stdout stays machine-readable.
     The child is never terminated here.
     """
     deadline = time.monotonic() + max(timeout, 0.0)
     last_progress = time.monotonic()
     while True:
-        if proc is not None and proc.poll() is not None:
+        if proc is not None:
+            if proc.poll() is not None:
+                return None, True
+        elif pid is not None and not _pid_alive(pid):
             return None, True
         payload = probe_health(host, port)
         if payload is not None:
@@ -368,9 +440,10 @@ def _wait_until_healthy(
         now = time.monotonic()
         if now >= deadline:
             return None, False
-        if now - last_progress >= progress_every:
+        if not quiet and now - last_progress >= progress_every:
             print(
                 f"CommandKev is loading on port {port}... (see `kev logs -f`)",
+                file=sys.stderr,
                 flush=True,
             )
             last_progress = now
@@ -385,7 +458,10 @@ def _tail(path: Path, lines: int) -> str:
 
 
 def _log_tail_lines(path: Path, lines: int) -> list[str]:
-    text = _tail(path, lines)
+    try:
+        text = _tail(path, lines)
+    except OSError:
+        return []
     if not text:
         return []
     return text.splitlines()
@@ -430,9 +506,10 @@ def _mismatch_warnings(
     current_mode = (state or {}).get("mode") or (health or {}).get("mode")
     requested_preset = getattr(args, "preset", None)
     requested_mode = getattr(args, "mode", None)
-    if requested_preset and current_preset and requested_preset != current_preset:
+    if requested_preset and requested_preset != current_preset:
+        running_preset = repr(current_preset) if current_preset else "no preset"
         warnings.append(
-            f"Running server uses preset {current_preset!r}, not {requested_preset!r}. "
+            f"Running server uses {running_preset}, not preset {requested_preset!r}. "
             f"Run `kev down` then `kev up --preset {requested_preset}` to switch."
         )
     if requested_mode and current_mode and requested_mode != current_mode:
@@ -460,7 +537,7 @@ def _running_summary(
         "host": args.host,
         "url": _base_url(args.host, int(args.port)),
         "pid": pid,
-        "preset": (state or {}).get("preset") or getattr(args, "preset", None),
+        "preset": (state or {}).get("preset"),
         "weights": getattr(args, "weights", None),
         "mode": (health or {}).get("mode") or (state or {}).get("mode"),
         "backend": (health or {}).get("backend") or (state or {}).get("backend"),
@@ -496,49 +573,54 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
     if getattr(args, "preset", None) and getattr(args, "weights", None):
         return _error("up", "Pass either --preset or --weights, not both", port=port)
 
+    no_wait = bool(getattr(args, "no_wait", False))
+    quiet = bool(getattr(args, "json", False))
     state = read_server_state(port)
     health = probe_health(host, port)
-    no_wait = bool(getattr(args, "no_wait", False))
 
-    if _state_is_managed(state):
-        assert state is not None
+    if _state_is_managed(state, port) and state is not None:
         pid = int(state["pid"])
-        warnings = _mismatch_warnings(args, state, health)
+        log = Path(state["log_path"]) if state.get("log_path") else log_path(port)
         if health is not None:
+            state = _update_state_from_health(port, health)
+            warnings = _mismatch_warnings(args, state, health)
             summary = _running_summary(
                 args,
                 status="running",
                 pid=pid,
                 state=state,
                 health=health,
-                log=Path(state["log_path"]) if state.get("log_path") else log_path(port),
+                log=log,
                 warnings=warnings,
             )
             return CliResult(summary=summary, exit_code=0, text=_running_text(summary))
 
-        proc = _LAUNCHED.get(pid)
         if not no_wait:
-            health, crashed = _wait_until_healthy(host, port, float(args.wait_timeout), proc=proc)
+            health, crashed = _wait_until_healthy(
+                host,
+                port,
+                float(args.wait_timeout),
+                proc=_LAUNCHED.get(pid),
+                pid=pid,
+                quiet=quiet,
+            )
             if health is not None:
+                state = _update_state_from_health(port, health)
+                warnings = _mismatch_warnings(args, state, health)
                 summary = _running_summary(
                     args,
                     status="running",
                     pid=pid,
                     state=state,
                     health=health,
-                    log=Path(state["log_path"]) if state.get("log_path") else log_path(port),
+                    log=log,
                     warnings=warnings,
                 )
                 return CliResult(summary=summary, exit_code=0, text=_running_text(summary))
             if crashed:
-                _remove_state(port)
+                _remove_state_if_pid(port, pid)
                 _LAUNCHED.pop(pid, None)
-                log = Path(state["log_path"]) if state.get("log_path") else log_path(port)
                 tail = _log_tail_lines(log, 30)
-                message = (
-                    "The managed CommandKev process exited while starting. "
-                    f"Last {len(tail)} log lines:\n" + "\n".join(tail)
-                )
                 return CliResult(
                     summary={
                         "command": "up",
@@ -549,25 +631,33 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
                         "log_tail": tail,
                     },
                     exit_code=1,
-                    text=message,
+                    text=(
+                        "The managed CommandKev process exited while starting. "
+                        f"Last {len(tail)} log lines:\n" + "\n".join(tail)
+                    ),
                 )
 
+        warnings = _mismatch_warnings(args, state, None)
         summary = _running_summary(
             args,
             status="starting",
             pid=pid,
             state=state,
             health=None,
-            log=Path(state["log_path"]) if state.get("log_path") else log_path(port),
+            log=log,
             warnings=warnings,
         )
-        text = (
-            f"CommandKev is still starting on port {port}.\n"
-            "Check with `kev logs -f` or `kev status`; stop it with `kev down`."
+        return CliResult(
+            summary=summary,
+            exit_code=1,
+            text=(
+                f"CommandKev is still starting on port {port}.\n"
+                "Check with `kev logs -f` or `kev status`; stop it with `kev down`."
+            ),
         )
-        return CliResult(summary=summary, exit_code=0, text=text)
 
     if health is not None:
+        warnings = _mismatch_warnings(args, None, health)
         summary = _running_summary(
             args,
             status="running (unmanaged)",
@@ -575,7 +665,7 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
             state=None,
             health=health,
             log=None,
-            warnings=[],
+            warnings=warnings,
         )
         text = (
             "CommandKev: running (unmanaged)\n"
@@ -591,9 +681,6 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
             port=port,
         )
 
-    if state is not None:
-        _remove_state(port)
-
     missing = _check_server_extra()
     if missing is not None:
         return CliResult(
@@ -607,6 +694,9 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
             exit_code=1,
             text=missing,
         )
+
+    if state is not None:
+        _remove_state(port)
 
     proc, log = _spawn_server(args)
     _write_state(
@@ -625,14 +715,15 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
     )
 
     if no_wait:
+        state = read_server_state(port)
         summary = _running_summary(
             args,
             status="starting",
             pid=proc.pid,
-            state=None,
+            state=state,
             health=None,
             log=log,
-            warnings=[],
+            warnings=_mismatch_warnings(args, state, None),
         )
         return CliResult(
             summary=summary,
@@ -644,21 +735,29 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
             ),
         )
 
-    health, crashed = _wait_until_healthy(host, port, float(args.wait_timeout), proc=proc)
+    health, crashed = _wait_until_healthy(
+        host,
+        port,
+        float(args.wait_timeout),
+        proc=proc,
+        pid=proc.pid,
+        quiet=quiet,
+    )
     if health is not None:
+        state = _update_state_from_health(port, health)
         summary = _running_summary(
             args,
             status="running",
             pid=proc.pid,
-            state=read_server_state(port),
+            state=state,
             health=health,
             log=log,
-            warnings=[],
+            warnings=_mismatch_warnings(args, state, health),
         )
         return CliResult(summary=summary, exit_code=0, text=_running_text(summary))
 
     if crashed:
-        _remove_state(port)
+        _remove_state_if_pid(port, proc.pid)
         _LAUNCHED.pop(proc.pid, None)
         tail = _log_tail_lines(log, 30)
         return CliResult(
@@ -678,14 +777,15 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
             ),
         )
 
+    state = read_server_state(port)
     summary = _running_summary(
         args,
         status="starting",
         pid=proc.pid,
-        state=read_server_state(port),
+        state=state,
         health=None,
         log=log,
-        warnings=[],
+        warnings=_mismatch_warnings(args, state, None),
     )
     return CliResult(
         summary=summary,
@@ -703,63 +803,75 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
 # ---------------------------------------------------------------------------
 
 
+def _down_unmanaged_or_stopped(port: int, *, note: str | None = None) -> CliResult:
+    prefix = f"{note}\n" if note else ""
+    if probe_health("127.0.0.1", port) is not None:
+        return CliResult(
+            summary={
+                "command": "down",
+                "status": "unmanaged",
+                "port": port,
+                "pid": None,
+            },
+            exit_code=1,
+            text=(
+                prefix + "A CommandKev server is running on port "
+                f"{port} without a PID state file (unmanaged). Not stopping it."
+            ),
+        )
+    return CliResult(
+        summary={"command": "down", "status": "stopped", "port": port, "pid": None},
+        exit_code=0,
+        text=prefix + "CommandKev server is already stopped.",
+    )
+
+
 def cmd_down(args: argparse.Namespace) -> CliResult:
     """Stop the managed server; never kill unmanaged servers."""
     port = int(args.port)
     state = read_server_state(port)
 
     if state is None:
-        if probe_health("127.0.0.1", port) is not None:
-            return CliResult(
-                summary={
-                    "command": "down",
-                    "status": "unmanaged",
-                    "port": port,
-                    "pid": None,
-                },
-                exit_code=1,
-                text=(
-                    "A CommandKev server is running on port "
-                    f"{port} without a PID state file (unmanaged). Not stopping it."
-                ),
-            )
-        return CliResult(
-            summary={"command": "down", "status": "stopped", "port": port, "pid": None},
-            exit_code=0,
-            text="CommandKev server is already stopped.",
-        )
+        return _down_unmanaged_or_stopped(port)
 
     pid = int(state["pid"])
     if not _pid_alive(pid):
         _remove_state(port)
-        return CliResult(
-            summary={
-                "command": "down",
-                "status": "stopped",
-                "port": port,
-                "pid": pid,
-            },
-            exit_code=0,
-            text=f"Removed stale state file for port {port} (PID {pid} is not running).",
+        return _down_unmanaged_or_stopped(
+            port,
+            note=f"Removed stale state file for port {port} (PID {pid} is not running).",
         )
 
     if not _is_commandkev_process(pid):
         _remove_state(port)
-        return CliResult(
-            summary={
-                "command": "down",
-                "status": "stopped",
-                "port": port,
-                "pid": pid,
-            },
-            exit_code=0,
-            text=(
-                f"Refusing to stop PID {pid}: it is not a CommandKev process. "
+        return _down_unmanaged_or_stopped(
+            port,
+            note=(
+                f"Refusing to stop PID {pid}: it is not a CommandKev serve process. "
                 "Removed the stale state file."
             ),
         )
 
-    outcome = _stop_process(pid, float(args.timeout), force=bool(args.force))
+    outcome, still_running = _stop_process(pid, float(args.timeout), force=bool(args.force))
+    if still_running:
+        return CliResult(
+            summary={
+                "command": "down",
+                "status": "error",
+                "port": port,
+                "pid": pid,
+                "outcome": outcome,
+                "error": "process still running after SIGKILL",
+                "log_path": str(log_path(port)),
+            },
+            exit_code=1,
+            text=(
+                f"Failed to stop CommandKev on port {port} (PID {pid}, {outcome}). "
+                "The state file was kept; inspect `kev logs -f` or retry with "
+                "`kev down --force`."
+            ),
+        )
+
     _remove_state(port)
     return CliResult(
         summary={
@@ -787,6 +899,7 @@ def _status_summary(
     health: dict[str, Any] | None,
     metrics: dict[str, Any] | None,
     hook: dict[str, str | None],
+    managed: bool,
 ) -> dict[str, Any]:
     port = int(args.port)
     data = metrics or {}
@@ -805,8 +918,11 @@ def _status_summary(
         savings_percent = NO_SAVINGS_MESSAGE
         savings_ratio = NO_SAVINGS_MESSAGE
     fallback_rate = round(fallbacks / total, 4) if total > 0 else 0.0
-    pid = state.get("pid") if state is not None else None
-    log = Path(state["log_path"]) if state and state.get("log_path") else log_path(port)
+    show_state = managed and state is not None
+    pid = state.get("pid") if show_state else None
+    started_at = (state or {}).get("started_at") if show_state else None
+    preset = (state or {}).get("preset") if show_state else None
+    log = Path(state["log_path"]) if show_state and state.get("log_path") else log_path(port)
     return {
         "command": "status",
         "status": status,
@@ -814,11 +930,12 @@ def _status_summary(
         "host": args.host,
         "url": _base_url(args.host, port),
         "pid": pid,
-        "uptime_seconds": _uptime_seconds((state or {}).get("started_at")),
-        "managed": _state_is_managed(state),
-        "backend": (health or {}).get("backend") or (state or {}).get("backend"),
-        "mode": (health or {}).get("mode") or (state or {}).get("mode"),
-        "preset": (state or {}).get("preset"),
+        "uptime_seconds": _uptime_seconds(started_at),
+        "managed": managed,
+        "backend": (health or {}).get("backend")
+        or ((state or {}).get("backend") if show_state else None),
+        "mode": (health or {}).get("mode") or ((state or {}).get("mode") if show_state else None),
+        "preset": preset,
         "backbone_id": (health or {}).get("backbone_id"),
         "loaded_heads": list((health or {}).get("loaded_heads") or []),
         "active_sessions": _as_int((health or {}).get("active_sessions")),
@@ -844,7 +961,7 @@ def _status_summary(
             "p95": float(data.get("kev_latency_p95_ms") or 0.0),
         },
         "hook": hook,
-        "started_at": (state or {}).get("started_at"),
+        "started_at": started_at,
         "log_path": str(log),
     }
 
@@ -911,7 +1028,7 @@ def cmd_status(args: argparse.Namespace) -> CliResult:
     health = probe_health(str(args.host), port)
     metrics = probe_metrics(str(args.host), port) if health is not None else None
     hook = summarize_hook_status(read_hook_status())
-    managed = _state_is_managed(state)
+    managed = _state_is_managed(state, port)
 
     if health is not None:
         status = "running" if managed else "running (unmanaged)"
@@ -933,6 +1050,7 @@ def cmd_status(args: argparse.Namespace) -> CliResult:
         health=health,
         metrics=metrics,
         hook=hook,
+        managed=managed,
     )
     return CliResult(summary=summary, exit_code=exit_code, text=_status_text(summary))
 
@@ -946,7 +1064,7 @@ def _follow_file(path: Path, lines: int) -> None:
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in deque(handle, maxlen=max(lines, 0)):
             print(line, end="")
-        handle.seek(0, os.SEEK_END)
+        sys.stdout.flush()
         while True:
             line = handle.readline()
             if line:
@@ -959,13 +1077,22 @@ def cmd_logs(args: argparse.Namespace) -> CliResult:
     """Print (or follow) the log file for the given port."""
     port = int(args.port)
     path = log_path(port)
+    follow = bool(args.follow)
     summary: dict[str, Any] = {
         "command": "logs",
         "port": port,
         "log_path": str(path),
         "lines": int(args.lines),
-        "follow": bool(args.follow),
+        "follow": follow,
     }
+    if follow and getattr(args, "json", False):
+        summary["status"] = "error"
+        summary["error"] = "--follow cannot be combined with --json"
+        return CliResult(
+            summary=summary,
+            exit_code=1,
+            text="Error: --follow cannot be combined with --json",
+        )
     if not path.is_file():
         summary["status"] = "missing"
         return CliResult(
@@ -974,14 +1101,16 @@ def cmd_logs(args: argparse.Namespace) -> CliResult:
             text=f"No log file for port {port} at {path}",
         )
 
-    if args.follow:
+    if follow:
         with contextlib.suppress(KeyboardInterrupt):
             _follow_file(path, int(args.lines))
         summary["status"] = "followed"
         return CliResult(summary=summary, exit_code=0, text="")
 
+    text = _tail(path, int(args.lines))
     summary["status"] = "ok"
-    return CliResult(summary=summary, exit_code=0, text=_tail(path, int(args.lines)))
+    summary["log"] = text
+    return CliResult(summary=summary, exit_code=0, text=text)
 
 
 # ---------------------------------------------------------------------------

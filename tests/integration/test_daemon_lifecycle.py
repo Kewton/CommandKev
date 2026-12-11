@@ -84,6 +84,7 @@ def test_up_status_logs_down_round_trip() -> None:
         logs = daemon.cmd_logs(_logs_args(port))
         assert logs.exit_code == 0
         assert logs.summary["status"] == "ok"
+        assert logs.text
 
         down = daemon.cmd_down(_down_args(port))
         assert down.exit_code == 0, down.text
@@ -91,7 +92,7 @@ def test_up_status_logs_down_round_trip() -> None:
 
         after = daemon.cmd_status(_status_args(port))
         assert after.exit_code == 1
-        assert after.summary["status"] in {"stopped", "stale"}
+        assert after.summary["status"] == "stopped"
     finally:
         if daemon.read_server_state(port) is not None:
             daemon.cmd_down(_down_args(port, force=True))
