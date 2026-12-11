@@ -250,19 +250,21 @@ const store = {
   datasets: [],
   models: [],
   presets: [],
+  officialPresets: [],
   jobs: [],
   serving: null,
 };
 
 async function loadAll() {
-  const [datasets, models, presets, jobs, serving] = await Promise.all([
+  const [datasets, models, presets, officialPresets, jobs, serving] = await Promise.all([
     api("GET", "/datasets"),
     api("GET", "/models"),
     api("GET", "/presets"),
+    api("GET", "/official-presets"),
     api("GET", "/jobs"),
     api("GET", "/serving"),
   ]);
-  Object.assign(store, { datasets, models, presets, jobs, serving });
+  Object.assign(store, { datasets, models, presets, officialPresets, jobs, serving });
 }
 
 function activeJobs() {
@@ -469,15 +471,57 @@ const ModelsView = {
 
   mount(root, params) {
     this.list = h("div");
+    this.official = h("div");
     this.detail = h("div");
     if (params.get("id")) this.selected = params.get("id");
     this.pendingSelect = this.selected;
     this.wasBusy = false;
     replace(root,
       h("section", { class: "panel" }, h("h2", {}, t("モデル"), h("span", { class: "actions" }, h("button", { onclick: () => refresh() }, t("再読込")))), this.list),
+      h("section", { class: "panel" }, h("h2", {}, t("公式プリセット"), h("span", { class: "actions" }, h("button", { onclick: () => refresh() }, t("再読込")))), this.official),
       this.detail,
       this.importPanel(),
     );
+  },
+
+  officialPulling(name) {
+    return activeJobs().some((j) => j.target?.preset === name);
+  },
+
+  async pullOfficial(p) {
+    const job = await guarded(() => api("POST", `/official-presets/${encodeURIComponent(p.name)}/pull`), t("「{name}」の Pull を開始しました", { name: p.name }));
+    if (job) await refresh();
+  },
+
+  async serveOfficial(p) {
+    if (await switchServing(p.model_id)) location.hash = "#inference";
+  },
+
+  refreshOfficial() {
+    const items = store.officialPresets || [];
+    if (!items.length) {
+      replace(this.official, h("div", { class: "empty" }, t("公式プリセットがありません")));
+      return;
+    }
+    const rows = items.map((p) => {
+      const pulling = this.officialPulling(p.name);
+      const isServing = store.serving?.model_id === p.model_id;
+      const disabled = isServing || Boolean(store.serving?.switching);
+      return h("tr", {},
+        h("td", {}, h("code", {}, p.name)),
+        h("td", {}, p.backbone_id ?? ""),
+        h("td", {}, p.description ?? ""),
+        h("td", {}, p.downloaded ? badge(t("取得済み"), "ok") : badge(t("未取得"), "")),
+        h("td", {}, p.downloaded
+          ? h("button", { disabled, title: isServing ? t("既に推論中です") : undefined, onclick: () => this.serveOfficial(p) }, t("Serve"))
+          : pulling
+            ? badge(t("Pull 中"), "warn")
+            : h("button", { class: "primary", onclick: () => this.pullOfficial(p) }, t("Pull"))),
+      );
+    });
+    replace(this.official, h("table", {},
+      h("thead", {}, h("tr", {}, [t("名前"), "backbone", t("説明"), t("状態"), t("操作")].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows)));
   },
 
   // Import externally trained weights (e.g. Google Colab) into workspace/models/<name>.
@@ -580,6 +624,7 @@ const ModelsView = {
 
   refresh() {
     this.refillImportPresets?.();
+    this.refreshOfficial();
     const rows = store.models.map((m) =>
       h("tr", { class: `clickable ${this.selected === m.id ? "selected" : ""}`, onclick: () => this.select(m.id) },
         h("td", {}, m.name, " ", m.serving ? badge(t("推論中"), "info") : null),

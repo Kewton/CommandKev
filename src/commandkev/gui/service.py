@@ -9,7 +9,7 @@ from typing import Any
 
 from . import registry as reg
 from .jobs import Job, JobManager, JobStep
-from .registry import ConflictError, RegistryError, Workspace
+from .registry import ConflictError, NotFoundError, RegistryError, Workspace
 
 ModelUpdatedListener = Callable[[str, str], None]
 
@@ -19,6 +19,7 @@ KEV_ENDPOINTS: tuple[tuple[str, str, str], ...] = (
     ("POST", "/v1/kev/sessions/{session_id}/events", "Update session coarse state & ledger"),
     ("DELETE", "/v1/kev/sessions/{session_id}", "Evict a session"),
     ("GET", "/v1/kev/health", "Backend status, mode, loaded heads, backbone_id"),
+    ("GET", "/v1/kev/metrics", "Live telemetry: latency percentiles, fallbacks, guard triggers"),
 )
 
 
@@ -225,6 +226,58 @@ class GuiService:
             ):
                 raise ConflictError(f"Dataset '{name}' is used by active job {job['id']}")
         reg.delete_dataset(self.ws, name)
+
+    # ------------------------------------------------------------------ official presets
+
+    def list_official_presets(self) -> list[dict[str, Any]]:
+        from .. import presets
+
+        search_dirs = reg.preset_search_dirs(self.ws)
+        out: list[dict[str, Any]] = []
+        for spec in presets.list_presets():
+            found = presets.find_verified_preset(spec, search_dirs)
+            out.append(
+                {
+                    "name": spec.name,
+                    "model_id": f"{reg.PRESET_PREFIX}{spec.full_id}",
+                    "full_id": spec.full_id,
+                    "backbone_id": spec.backbone_id,
+                    "description": spec.description,
+                    "downloaded": found is not None,
+                    "local_path": str(found) if found is not None else None,
+                }
+            )
+        return out
+
+    def pull_official_preset(self, name: str) -> Job:
+        from .. import presets
+
+        try:
+            spec = presets.lookup_preset(name)
+        except presets.PresetNotFoundError as exc:
+            raise NotFoundError(str(exc)) from exc
+        if self.ws.presets_cache_dir is None:
+            raise ConflictError("No preset cache directory configured; cannot pull")
+        with self._lock:
+            active = any(
+                job.get("state") in ("queued", "running")
+                and (job.get("target") or {}).get("preset") == spec.name
+                for job in self.jobs.list_jobs()
+            )
+            if active:
+                raise ConflictError(f"Preset '{spec.name}' is already being pulled")
+            return self.jobs.submit(
+                kind="preset.pull",
+                title=f"Pull official preset '{spec.name}'",
+                steps=[
+                    JobStep(
+                        "pull",
+                        ["pull", spec.name, "--cache-dir", str(self.ws.presets_cache_dir)],
+                    )
+                ],
+                exclusive=False,
+                target={"preset": spec.name},
+            )
 
     # ------------------------------------------------------------------ models
 

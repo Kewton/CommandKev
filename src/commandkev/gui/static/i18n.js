@@ -84,6 +84,15 @@ const EN = {
   "コーパス構築を開始しました": "Started building the corpus",
 
   // Models view
+  "公式プリセット": "Official presets",
+  "公式プリセットがありません": "No official presets",
+  "説明": "Description",
+  "取得済み": "Downloaded",
+  "未取得": "Not downloaded",
+  "Pull": "Pull",
+  "Serve": "Serve",
+  "Pull 中": "Pulling",
+  "「{name}」の Pull を開始しました": "Started pulling \"{name}\"",
   "モデルを取り込む（Colab 等で学習した重み）": "Import a model (weights trained on Colab etc.)",
   "(割り当てない — 推論のみ)": "(none — inference only)",
   "{name}  ({backbone}) ✓ backbone 一致": "{name}  ({backbone}) ✓ backbone match",
