@@ -59,7 +59,7 @@ jobs:
 
       - name: Verify wheel contents
         run: |
-          python3 - <<'PY'
+          uv run --no-project --python "3.12" python - <<'PY'
           import pathlib
           import sys
           import zipfile

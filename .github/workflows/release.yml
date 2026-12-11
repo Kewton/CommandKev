@@ -28,9 +28,10 @@ jobs:
 
       - name: Verify version consistency
         env:
+          EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          python3 - <<'PY'
+          uv run --no-project --python "${{ env.PYTHON_VERSION }}" python - <<'PY'
           import os
           import pathlib
           import re
@@ -58,16 +59,19 @@ jobs:
                   f"{pyproject_version!r} != commandkev.__version__ {package_version!r}"
               )
 
+          event_name = os.environ.get("EVENT_NAME", "").strip()
           tag = os.environ.get("RELEASE_TAG", "").strip()
-          if tag:
-              if not tag.startswith("v"):
+          if event_name == "release":
+              if not tag:
+                  errors.append("release event did not provide a tag name")
+              elif not tag.startswith("v"):
                   errors.append(f"release tag {tag!r} does not start with 'v'")
               elif tag[1:] != pyproject_version:
                   errors.append(
                       f"release tag {tag!r} does not match version {pyproject_version!r}"
                   )
           else:
-              print("workflow_dispatch: tag comparison skipped")
+              print(f"{event_name or 'workflow_dispatch'}: tag comparison skipped")
 
           if errors:
               for error in errors:
@@ -81,7 +85,7 @@ jobs:
 
       - name: Verify wheel contents
         run: |
-          python3 - <<'PY'
+          uv run --no-project --python "${{ env.PYTHON_VERSION }}" python - <<'PY'
           import pathlib
           import sys
           import zipfile
@@ -148,8 +152,6 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
 
       - name: Set up Python
         run: uv python install "${{ env.PYTHON_VERSION }}"
@@ -157,7 +159,12 @@ jobs:
       - name: Smoke test without extras
         run: |
           set -euo pipefail
-          wheel="$(ls "$PWD"/dist/commandkev-*.whl)"
+          wheels=("$PWD"/dist/commandkev-*.whl)
+          if [ "${#wheels[@]}" -ne 1 ] || [ ! -f "${wheels[0]}" ]; then
+              echo "expected exactly one wheel, found ${#wheels[@]}: ${wheels[*]}"
+              exit 1
+          fi
+          wheel="${wheels[0]}"
           work="$RUNNER_TEMP/kev-smoke"
           rm -rf "$work"
           mkdir -p "$work"
@@ -200,7 +207,12 @@ jobs:
       - name: Smoke test with the server extra
         run: |
           set -euo pipefail
-          wheel="$(ls "$PWD"/dist/commandkev-*.whl)"
+          wheels=("$PWD"/dist/commandkev-*.whl)
+          if [ "${#wheels[@]}" -ne 1 ] || [ ! -f "${wheels[0]}" ]; then
+              echo "expected exactly one wheel, found ${#wheels[@]}: ${wheels[*]}"
+              exit 1
+          fi
+          wheel="${wheels[0]}"
           work="$RUNNER_TEMP/kev-smoke"
           uv pip install --python "$work/venv/bin/python" "${wheel}[server]"
 
@@ -212,6 +224,11 @@ jobs:
 
           ready=0
           for _ in $(seq 1 30); do
+              if ! kill -0 "$server_pid" 2>/dev/null; then
+                  echo "kev serve exited before becoming healthy"
+                  cat serve.log
+                  exit 1
+              fi
               if "$work/venv/bin/python" - <<'PY'
           import sys
           import urllib.request

@@ -69,11 +69,11 @@ def test_only_publish_jobs_may_write_id_token() -> None:
     workflow = _load("release.yml")
     assert workflow["permissions"] == {"contents": "read"}
     for job_id, job in workflow["jobs"].items():
-        id_token = job.get("permissions", {}).get("id-token")
+        permissions = job.get("permissions")
         if job_id.startswith("publish"):
-            assert id_token == "write", job_id
+            assert permissions == {"id-token": "write"}, job_id
         else:
-            assert id_token is None, job_id
+            assert permissions in (None, {"contents": "read"}), job_id
 
 
 def test_publish_jobs_use_trusted_publishing_and_expected_environments() -> None:
@@ -81,14 +81,14 @@ def test_publish_jobs_use_trusted_publishing_and_expected_environments() -> None
 
     pypi = jobs["publish-pypi"]
     assert pypi["environment"]["name"] == "pypi"
-    assert "release" in str(pypi["if"])
+    assert pypi["if"] == "github.event_name == 'release'"
     pypi_steps = _pypi_publish_steps(pypi)
     assert len(pypi_steps) == 1
     assert "repository-url" not in pypi_steps[0]["with"]
 
     testpypi = jobs["publish-testpypi"]
     assert testpypi["environment"]["name"] == "testpypi"
-    assert "workflow_dispatch" in str(testpypi["if"])
+    assert testpypi["if"] == "github.event_name == 'workflow_dispatch'"
     testpypi_steps = _pypi_publish_steps(testpypi)
     assert len(testpypi_steps) == 1
     assert testpypi_steps[0]["with"]["repository-url"] == "https://test.pypi.org/legacy/"
@@ -103,25 +103,42 @@ def test_release_checks_version_consistency_before_building() -> None:
     assert version < build_step < verify
 
     version_step = build["steps"][version]
+    assert version_step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     assert "tag_name" in version_step["env"]["RELEASE_TAG"]
     run_text = str(version_step["run"])
-    for token in ("pyproject.toml", "__version__", "RELEASE_TAG"):
+    for token in ("pyproject.toml", "__version__", "EVENT_NAME", "RELEASE_TAG"):
         assert token in run_text
+    assert "uv run --no-project" in run_text
 
 
 def test_release_build_verifies_wheel_bundle() -> None:
     build_run = _job_run_text(_load("release.yml")["jobs"]["build"])
     assert "uv build" in build_run
+    assert "uv run --no-project" in build_run
     for token in WHEEL_BUNDLE_TOKENS:
         assert token in build_run
 
 
 def test_release_smoke_installs_the_wheel_outside_the_repository() -> None:
-    run_text = _job_run_text(_load("release.yml")["jobs"]["smoke"])
+    smoke = _load("release.yml")["jobs"]["smoke"]
+    uses = [str(step.get("uses", "")) for step in smoke["steps"]]
+    assert not any(use.startswith("actions/checkout@") for use in uses)
+    setup_uv = next(
+        step
+        for step in smoke["steps"]
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    )
+    assert "enable-cache" not in setup_uv.get("with", {})
+
+    run_text = _job_run_text(smoke)
     assert "RUNNER_TEMP" in run_text
+    assert 'cd "$work"' in run_text
     assert "--help" in run_text
     assert "pull --list" in run_text
     assert "importlib.resources" in run_text
+    assert "[server]" in run_text
+    assert "wheels=(" in run_text
+    assert "kill -0" in run_text
     assert "Traceback" in run_text
     assert "/v1/kev/health" in run_text
 
@@ -136,5 +153,6 @@ def test_ci_builds_and_verifies_the_wheel_on_pull_requests() -> None:
 
     wheel_run = _job_run_text(jobs["wheel"])
     assert "uv build" in wheel_run
+    assert "uv run --no-project" in wheel_run
     for token in WHEEL_BUNDLE_TOKENS:
         assert token in wheel_run
