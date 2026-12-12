@@ -654,7 +654,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--eval-split",
         choices=["val", "test"],
         default="val",
-        help="Which split to load from --data-dir (span_<split>.jsonl / guard_<split>.jsonl)",
+        help=(
+            "Which split to load from --data-dir "
+            "(span_<split>.jsonl / guard_<split>.jsonl) (default: %(default)s)"
+        ),
     )
 
     p_ext = sub.add_parser(
@@ -662,11 +665,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ext.add_argument("--traces", default=None, help="Input AgentTraceRecord JSONL path")
     p_ext.add_argument(
-        "--synthetic", type=int, default=24, help="Synthetic task count when --traces is omitted"
+        "--synthetic",
+        type=int,
+        default=24,
+        help="Synthetic task count when --traces is omitted (default: %(default)s)",
     )
     p_ext.add_argument("--out-dir", required=True, help="Output directory for train/val JSONL")
-    p_ext.add_argument("--val-ratio", type=float, default=0.25)
-    p_ext.add_argument("--group-key", choices=["task_id", "repo"], default="task_id")
+    p_ext.add_argument(
+        "--val-ratio",
+        type=float,
+        default=0.25,
+        help=(
+            "Fraction of groups assigned to the validation split in [0.0, 1.0) "
+            "(default: %(default)g)"
+        ),
+    )
+    p_ext.add_argument(
+        "--group-key",
+        choices=["task_id", "repo"],
+        default="task_id",
+        help="Grouping key for leak-free train/val splitting (default: %(default)s)",
+    )
     p_ext.add_argument(
         "--exclude-tasks-file",
         default=None,
@@ -678,14 +697,34 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Comma-separated or repeatable task IDs to exclude from training",
     )
-    p_ext.add_argument("--seed", type=int, default=42)
+    p_ext.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help=(
+            "Random seed for group splitting and synthetic trace generation (default: %(default)s)"
+        ),
+    )
 
     p_tr = sub.add_parser("train", parents=[common], help="Train PHOTON adapter + signal heads")
     p_tr.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_tr.add_argument("--data-dir", required=True, help="Directory with extracted train/val JSONL")
     p_tr.add_argument("--out-dir", required=True, help="Output directory for weights & logs")
-    p_tr.add_argument("--backend", choices=["auto", "mlx", "torch"], default=None)
-    p_tr.add_argument("--epochs", type=int, default=None)
+    p_tr.add_argument(
+        "--backend",
+        choices=["auto", "mlx", "torch"],
+        default=None,
+        help=(
+            "Training backend override; auto selects mlx on Apple Silicon Metal, "
+            "else torch (default: from --config, or auto)"
+        ),
+    )
+    p_tr.add_argument(
+        "--epochs",
+        type=int,
+        default=None,
+        help="Number of training epochs overriding --config (default: from --config, or 15)",
+    )
     p_tr.add_argument(
         "--feature-cache",
         default=None,
@@ -700,8 +739,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--weights", required=True, help="Path to model.safetensors")
     p_cal.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_cal.add_argument("--data-dir", required=True, help="Directory with val JSONL")
-    p_cal.add_argument("--backend", choices=["auto", "mlx", "torch"], default="auto")
-    p_cal.add_argument("--scalar-guard", action="store_true")
+    p_cal.add_argument(
+        "--backend",
+        choices=["auto", "mlx", "torch"],
+        default="auto",
+        help=(
+            "Inference backend for calibration; auto prefers mlx on Apple Silicon, "
+            "else torch (default: %(default)s)"
+        ),
+    )
+    p_cal.add_argument(
+        "--scalar-guard",
+        action="store_true",
+        help=(
+            "Fit one shared scalar temperature for both Guard classes instead of "
+            "per-class temperatures (default: per-class)"
+        ),
+    )
     p_cal.add_argument(
         "--feature-cache",
         default=None,
@@ -716,8 +770,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--weights", required=True, help="Path to model.safetensors")
     p_ev.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_ev.add_argument("--data-dir", required=True, help="Directory with val JSONL")
-    p_ev.add_argument("--budget", type=int, default=500)
-    p_ev.add_argument("--backend", choices=["auto", "mlx", "torch"], default="auto")
+    p_ev.add_argument(
+        "--budget",
+        type=int,
+        default=500,
+        help=(
+            "Token budget in estimated tokens for Recall@Budget evaluation (default: %(default)s)"
+        ),
+    )
+    p_ev.add_argument(
+        "--backend",
+        choices=["auto", "mlx", "torch"],
+        default="auto",
+        help=(
+            "Inference backend for evaluation; auto prefers mlx on Apple Silicon, "
+            "else torch (default: %(default)s)"
+        ),
+    )
     p_ev.add_argument(
         "--feature-cache",
         default=None,
@@ -739,10 +808,35 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override preset cache directory (default ~/.cache/commandkev/presets)",
     )
-    p_srv.add_argument("--backend", choices=["heuristic", "mlx", "torch", "auto"], default=None)
-    p_srv.add_argument("--mode", choices=["active", "shadow"], default=None)
-    p_srv.add_argument("--host", default="127.0.0.1")
-    p_srv.add_argument("--port", type=int, default=8081)
+    p_srv.add_argument(
+        "--backend",
+        choices=["heuristic", "mlx", "torch", "auto"],
+        default=None,
+        help=(
+            "Serving backend; auto picks mlx on Apple Silicon else torch "
+            "(default: auto with --preset/--weights, else from --config or heuristic)"
+        ),
+    )
+    p_srv.add_argument(
+        "--mode",
+        choices=["active", "shadow"],
+        default=None,
+        help=(
+            "active: apply span selection, guard, and soft nudges; shadow: log only "
+            "without intervening (default: active, or from --config without --preset)"
+        ),
+    )
+    p_srv.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host address for the API server (default: %(default)s)",
+    )
+    p_srv.add_argument(
+        "--port",
+        type=int,
+        default=8081,
+        help="TCP port to listen on (default: %(default)s)",
+    )
 
     p_pull = sub.add_parser(
         "pull",
@@ -758,17 +852,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_pull.add_argument("--all", action="store_true", help="Pull all official presets")
     p_pull.add_argument("--list", action="store_true", help="List available official presets")
     p_pull.add_argument("--force", action="store_true", help="Re-download even if cached")
-    p_pull.add_argument("--cache-dir", default=None, help="Override preset cache directory")
+    p_pull.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Override preset cache directory (default: ~/.cache/commandkev/presets)",
+    )
 
     p_gui = sub.add_parser(
         "gui",
         parents=[common],
         help="Run the local management GUI (/ui/) together with the /v1/kev/* API",
     )
-    p_gui.add_argument("--host", default="127.0.0.1", help="Bind address (default loopback)")
-    p_gui.add_argument("--port", type=int, default=8081)
     p_gui.add_argument(
-        "--workspace", default="workspace", help="Workspace root for datasets/models/jobs"
+        "--host",
+        default="127.0.0.1",
+        help="Bind host address (default: %(default)s)",
+    )
+    p_gui.add_argument(
+        "--port",
+        type=int,
+        default=8081,
+        help="TCP port for the GUI (/ui/) and /v1/kev/* API (default: %(default)s)",
+    )
+    p_gui.add_argument(
+        "--workspace",
+        default="workspace",
+        help="Workspace root for datasets/models/jobs (default: %(default)s)",
     )
     p_gui.add_argument(
         "--config", default=None, help="YAML ServeConfig (mode, timeout_ms, thresholds, ...)"
@@ -799,23 +908,54 @@ def build_parser() -> argparse.ArgumentParser:
         "--backend",
         choices=["auto", "mlx", "torch"],
         default="auto",
-        help="Inference backend for --model",
+        help="Inference backend for --model (default: %(default)s)",
     )
-    p_gui.add_argument("--mode", choices=["active", "shadow"], default=None)
+    p_gui.add_argument(
+        "--mode",
+        choices=["active", "shadow"],
+        default=None,
+        help=(
+            "active: apply span selection, guard, and soft nudges; shadow: log only "
+            "without intervening (default: from --config, or active)"
+        ),
+    )
     p_gui.add_argument(
         "--allow-host",
         action="append",
         default=None,
         help="Extra Host header value accepted for mutating GUI requests (repeatable)",
     )
-    p_gui.add_argument("--max-upload-mb", type=float, default=64.0)
+    p_gui.add_argument(
+        "--max-upload-mb",
+        type=float,
+        default=64.0,
+        help="Maximum upload size in MiB for GUI dataset/weight uploads (default: %(default)g)",
+    )
 
     p_bn = sub.add_parser("bench", parents=[common], help="Benchmark p50/p95 inference latency")
     p_bn.add_argument("--config", default=None, help="YAML TrainConfig path")
     p_bn.add_argument("--weights", default=None, help="Optional model.safetensors path")
-    p_bn.add_argument("--backend", choices=["auto", "mlx", "torch", "heuristic"], default="auto")
-    p_bn.add_argument("--num-runs", type=int, default=20)
-    p_bn.add_argument("--num-spans", type=int, default=16)
+    p_bn.add_argument(
+        "--backend",
+        choices=["auto", "mlx", "torch", "heuristic"],
+        default="auto",
+        help="Backend to benchmark; heuristic ignores --weights (default: %(default)s)",
+    )
+    p_bn.add_argument(
+        "--num-runs",
+        type=int,
+        default=20,
+        help=(
+            "Timed iterations each for score_spans and score_guard after 3 warmups "
+            "(default: %(default)s)"
+        ),
+    )
+    p_bn.add_argument(
+        "--num-spans",
+        type=int,
+        default=16,
+        help="Number of synthetic spans passed to each score_spans call (default: %(default)s)",
+    )
 
     p_corp = sub.add_parser("corpus", help="Build and audit multi-language training corpora")
     corp_sub = p_corp.add_subparsers(dest="corpus_action", required=True)
@@ -832,19 +972,69 @@ def build_parser() -> argparse.ArgumentParser:
     p_cb.add_argument(
         "--source-b-dir", default=None, help="Pre-extracted Source B dir (span.jsonl/guard.jsonl)"
     )
-    p_cb.add_argument("--public-swe-dataset", default="SWE-bench/SWE-smith-trajectories")
-    p_cb.add_argument("--public-swe-resolved", type=int, default=0)
-    p_cb.add_argument("--public-swe-unresolved", type=int, default=0)
+    p_cb.add_argument(
+        "--public-swe-dataset",
+        default="SWE-bench/SWE-smith-trajectories",
+        help=(
+            "Hugging Face MIT/Apache-2.0 SWE dataset ID for Source A import when "
+            "--source-a-dir is omitted (default: %(default)s)"
+        ),
+    )
+    p_cb.add_argument(
+        "--public-swe-resolved",
+        type=int,
+        default=0,
+        help=(
+            "Target resolved trajectories to import from --public-swe-dataset; "
+            "ignored with --source-a-dir (default: %(default)s)"
+        ),
+    )
+    p_cb.add_argument(
+        "--public-swe-unresolved",
+        type=int,
+        default=0,
+        help=(
+            "Target unresolved trajectories to import from --public-swe-dataset; "
+            "ignored with --source-a-dir (default: %(default)s)"
+        ),
+    )
     p_cb.add_argument(
         "--replay-repo",
         action="append",
         default=None,
         help="Replay spec 'lang:repo_name:repo_path:count' (repeatable)",
     )
-    p_cb.add_argument("--no-real-exec", action="store_true")
-    p_cb.add_argument("--exclude-tasks-file", default=None)
-    p_cb.add_argument("--holdout-repo", action="append", default=None)
-    p_cb.add_argument("--seed", type=int, default=42)
+    p_cb.add_argument(
+        "--no-real-exec",
+        action="store_true",
+        help=(
+            "Disable real tsc/cargo execution during --replay-repo and use "
+            "structural replay only (default: real exec enabled)"
+        ),
+    )
+    p_cb.add_argument(
+        "--exclude-tasks-file",
+        default=None,
+        help=(
+            "Newline-delimited or JSON file of benchmark task IDs to exclude and "
+            "audit for zero leakage"
+        ),
+    )
+    p_cb.add_argument(
+        "--holdout-repo",
+        action="append",
+        default=None,
+        help=(
+            "Repository name to hold out entirely for unseen_repo_split test set "
+            "(repeatable; default: auto-selected per language)"
+        ),
+    )
+    p_cb.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed for stratified and unseen-repo corpus splits (default: %(default)s)",
+    )
 
     p_cs = corp_sub.add_parser(
         "stats", parents=[common], help="Audit quality gates & contamination of a built corpus"
@@ -852,7 +1042,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cs.add_argument(
         "--corpus-dir", required=True, help="Directory containing all_span.jsonl/all_guard.jsonl"
     )
-    p_cs.add_argument("--exclude-tasks-file", default=None)
+    p_cs.add_argument(
+        "--exclude-tasks-file",
+        default=None,
+        help=("Newline-delimited or JSON file of benchmark task IDs to audit for contamination"),
+    )
 
     # Wave 2 subcommands (doctor #31, daemon #32, init claude-code #33).
     from . import daemon

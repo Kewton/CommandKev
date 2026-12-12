@@ -1429,8 +1429,24 @@ def register_subparsers(
     p_up.add_argument(
         "--cache-dir", default=None, help="Override preset cache directory (serve only)"
     )
-    p_up.add_argument("--backend", choices=["auto", "mlx", "torch", "heuristic"], default=None)
-    p_up.add_argument("--mode", choices=["active", "shadow"], default=None)
+    p_up.add_argument(
+        "--backend",
+        choices=["auto", "mlx", "torch", "heuristic"],
+        default=None,
+        help=(
+            "Inference backend; 'heuristic' cannot be combined with --gui "
+            "(default: auto with --preset/--weights/--model, else from --config or heuristic)"
+        ),
+    )
+    p_up.add_argument(
+        "--mode",
+        choices=["active", "shadow"],
+        default=None,
+        help=(
+            "active: apply span selection, guard, and soft nudges; shadow: log only "
+            "without intervening (default: active, or from --config without --preset)"
+        ),
+    )
     p_up.add_argument(
         "--workspace",
         default=None,
@@ -1459,30 +1475,79 @@ def register_subparsers(
         default=None,
         help="GUI upload limit in MiB (default 64, requires --gui)",
     )
-    p_up.add_argument("--host", default="127.0.0.1")
-    p_up.add_argument("--port", type=int, default=8081)
-    p_up.add_argument("--wait-timeout", type=float, default=180.0)
+    p_up.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host address for the background server (default: %(default)s)",
+    )
+    p_up.add_argument(
+        "--port",
+        type=int,
+        default=8081,
+        help="TCP port for the background server and state/log files (default: %(default)s)",
+    )
+    p_up.add_argument(
+        "--wait-timeout",
+        type=float,
+        default=180.0,
+        help=(
+            "Seconds to wait for /v1/kev/health before timing out; ignored with "
+            "--no-wait (default: %(default)g)"
+        ),
+    )
     p_up.add_argument("--no-wait", action="store_true", help="Return without waiting for health")
     p_up.set_defaults(daemon_handler=cmd_up)
 
     p_down = subparsers.add_parser(
         "down", parents=[common], help="Stop a server started with `kev up`"
     )
-    p_down.add_argument("--port", type=int, default=8081)
-    p_down.add_argument("--timeout", type=float, default=10.0)
+    p_down.add_argument(
+        "--port",
+        type=int,
+        default=8081,
+        help="TCP port of the managed server to stop (default: %(default)s)",
+    )
+    p_down.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        help=(
+            "Seconds to wait after SIGTERM before escalating to SIGKILL; ignored "
+            "with --force (default: %(default)g)"
+        ),
+    )
     p_down.add_argument("--force", action="store_true", help="Use SIGKILL immediately")
     p_down.set_defaults(daemon_handler=cmd_down)
 
     p_status = subparsers.add_parser(
         "status", parents=[common], help="Show server status and serving telemetry"
     )
-    p_status.add_argument("--host", default="127.0.0.1")
-    p_status.add_argument("--port", type=int, default=8081)
+    p_status.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host to probe for /v1/kev/health and /v1/kev/metrics (default: %(default)s)",
+    )
+    p_status.add_argument(
+        "--port",
+        type=int,
+        default=8081,
+        help="TCP port of the server to inspect (default: %(default)s)",
+    )
     p_status.set_defaults(daemon_handler=cmd_status)
 
     p_logs = subparsers.add_parser("logs", parents=[common], help="Show the server log file")
-    p_logs.add_argument("--port", type=int, default=8081)
-    p_logs.add_argument("--lines", type=int, default=50)
+    p_logs.add_argument(
+        "--port",
+        type=int,
+        default=8081,
+        help="TCP port identifying the server log file (default: %(default)s)",
+    )
+    p_logs.add_argument(
+        "--lines",
+        type=int,
+        default=50,
+        help="Number of trailing log lines to display (default: %(default)s)",
+    )
     p_logs.add_argument("-f", "--follow", action="store_true", help="Follow the log in real time")
     p_logs.set_defaults(daemon_handler=cmd_logs)
 
