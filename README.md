@@ -1,6 +1,7 @@
 # CommandKev
 
 [![CI](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml/badge.svg)](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Kewton/CommandKev/blob/main/notebooks/colab_quickstart.ipynb)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/Kewton/CommandKev/blob/main/LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/Kewton/CommandKev/blob/main/pyproject.toml)
 [![Latest release](https://img.shields.io/github/v/release/Kewton/CommandKev)](https://github.com/Kewton/CommandKev/releases)
@@ -298,7 +299,7 @@ Every `.safetensors` artifact is saved atomically alongside `<stem>.head_meta.js
 
 - **AI Agent Integration (Startup)**: See [docs/agent_integration.en.md](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md) ([日本語](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.ja.md)) for the 5-minute quickstart, the Fail-Open Python client (`commandkev.client`: standard-library HTTP, `pydantic` schema validation), the LLM-free sample loop (`examples/agent_loop.py`) and Claude Code hooks (`examples/claude_code_hooks/`).
 - **CommandInfer Integration**: See [docs/commandinfer_integration.md](https://github.com/Kewton/CommandKev/blob/main/docs/commandinfer_integration.md) for the 3-file integration guide (FastAPI sub-router mount with shared `asyncio.Semaphore` and sidecar launch for `CommandInfer`).
-- **Google Colab Training & MLX Weight Transfer**: See [docs/colab_training.md](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
+- **Google Colab Training & MLX Weight Transfer**: Open the [1-click Colab quickstart notebook](https://colab.research.google.com/github/Kewton/CommandKev/blob/main/notebooks/colab_quickstart.ipynb) for the official preset demo and the full extract → train → calibrate → eval → download pipeline, or see [docs/colab_training.md](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
 
 ---
 
