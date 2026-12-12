@@ -1,8 +1,8 @@
 # CommandKev
 
 [![CI](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml/badge.svg)](https://github.com/Kewton/CommandKev/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/Kewton/CommandKev/blob/main/LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/Kewton/CommandKev/blob/main/pyproject.toml)
 [![Latest release](https://img.shields.io/github/v/release/Kewton/CommandKev)](https://github.com/Kewton/CommandKev/releases)
 
 **Local-First, Stateful System-1 Signal Sidecar** for autonomous coding agents ([`CommandAgent`](https://github.com/Kewton/CommandAgent), [`CommandInfer`](https://github.com/Kewton/CommandInfer)).
@@ -51,9 +51,9 @@ res = kev.score_spans(
 observation = append_nudge(selected_text(res), res.advisory)   # compressed output + at most one nudge line
 ```
 
-- Full guide (modes, thresholds, Fail-Open contract): [English](docs/agent_integration.en.md) / [日本語](docs/agent_integration.ja.md)
-- Repository-bundled sample loop: [`examples/agent_loop.py`](examples/agent_loop.py)
-- Move from `--mode shadow` to `active` after review: [Shadow Mode → active](docs/agent_integration.en.md#6-operations)
+- Full guide (modes, thresholds, Fail-Open contract): [English](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.ja.md)
+- Repository-bundled sample loop: [`examples/agent_loop.py`](https://github.com/Kewton/CommandKev/blob/main/examples/agent_loop.py)
+- Move from `--mode shadow` to `active` after review: [Shadow Mode → active](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md#6-operations)
 
 ### Route C — Explore data, training and inference in the local GUI
 
@@ -72,7 +72,7 @@ kev status
 kev down
 ```
 
-- Step-by-step tutorial: [English](docs/tutorial/gui.en.md) / [日本語](docs/tutorial/gui.ja.md)
+- Step-by-step tutorial: [English](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.ja.md)
 
 ---
 
@@ -90,7 +90,7 @@ kev down
 
 ## Verify the server with curl
 
-Preset head weights (~896 KB) are downloaded and SHA-256 verified from [GitHub Releases (`v0.1.2`)](https://github.com/Kewton/CommandKev/releases/tag/v0.1.2) into `~/.cache/commandkev/presets/`; the backbone is fetched from its upstream source on first use (see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
+Preset head weights (~896 KB) are downloaded and SHA-256 verified from [GitHub Releases (`v0.1.2`)](https://github.com/Kewton/CommandKev/releases/tag/v0.1.2) into `~/.cache/commandkev/presets/`; the backbone is fetched from its upstream source on first use (see [docs/presets_v0.1.md](https://github.com/Kewton/CommandKev/blob/main/docs/presets_v0.1.md)).
 
 ```bash
 kev up --preset qwen3-0.6b          # start in the background if it is not running yet
@@ -138,7 +138,7 @@ Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B
 | **Fast Signal Lane Latency / Fallbacks** | — | p50 41.7 ms / p95 111.1 ms (`0/1,218`) | **p50 42.1 ms / p95 108.2 ms (`0/1,139`)** | **0.0% fallback, 0 errors** |
 | **Guard v2 Advisories / Action Conversion** | — | — | **16 nudges (3 semantic / 13 stagnation)** | **75.0% (9/12) converted to edits** |
 
-> **Honest scope note**: CommandKev does **not** magically boost SWE-bench solve rate above the base LLM, nor does it rewrite past conversation turns (preserving ~96.2% APC Prefix Cache hit rate). Its proven value is **zero-regression, reversible compression of large tool outputs (~42 ms) + zero-retraining Post-Tool Stateful Guard v2**, cutting batch wall-clock (-11.4%), GPU compute time (-13.6%), peak inference RSS (-24.6%), tail latency (-21.4%), and empty patches (-25.0%) under concurrent agent execution. Preset weights are certified zero-contamination against all 500 SWE-bench Verified tasks (`excluded_overlap_count == 0`; see [docs/presets_v0.1.md](docs/presets_v0.1.md)).
+> **Honest scope note**: CommandKev does **not** magically boost SWE-bench solve rate above the base LLM, nor does it rewrite past conversation turns (preserving ~96.2% APC Prefix Cache hit rate). Its proven value is **zero-regression, reversible compression of large tool outputs (~42 ms) + zero-retraining Post-Tool Stateful Guard v2**, cutting batch wall-clock (-11.4%), GPU compute time (-13.6%), peak inference RSS (-24.6%), tail latency (-21.4%), and empty patches (-25.0%) under concurrent agent execution. Preset weights are certified zero-contamination against all 500 SWE-bench Verified tasks (`excluded_overlap_count == 0`; see [docs/presets_v0.1.md](https://github.com/Kewton/CommandKev/blob/main/docs/presets_v0.1.md)).
 
 ---
 
@@ -156,7 +156,7 @@ Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B
 
 ## Installation
 
-Requires Python 3.11+. Extra names match [`pyproject.toml`](pyproject.toml).
+Requires Python 3.11+. Extra names match [`pyproject.toml`](https://github.com/Kewton/CommandKev/blob/main/pyproject.toml).
 
 ```bash
 # Install as a CLI (Apple Silicon: MLX + FastAPI server)
@@ -224,27 +224,27 @@ uv run kev gui --model preset:commandkev-multilang-v0.1/qwen3-0.6b
 <details open>
 <summary><b>Data</b> — create a synthetic dataset and preview span / guard records</summary>
 
-![Data tab](docs/assets/gui-1-data.gif)
+![Data tab](https://raw.githubusercontent.com/Kewton/CommandKev/main/docs/assets/gui-1-data.gif)
 
 </details>
 
 <details>
 <summary><b>Train</b> — train → calibrate → eval as one job, with a live loss curve and metrics</summary>
 
-![Train tab](docs/assets/gui-2-train.gif)
+![Train tab](https://raw.githubusercontent.com/Kewton/CommandKev/main/docs/assets/gui-2-train.gif)
 
 </details>
 
 <details>
 <summary><b>Inference</b> — hot-swap to the Qwen3-0.6B preset on MLX, try Score Spans, copy curl / endpoints</summary>
 
-![Inference tab](docs/assets/gui-3-inference.gif)
+![Inference tab](https://raw.githubusercontent.com/Kewton/CommandKev/main/docs/assets/gui-3-inference.gif)
 
 </details>
 
 The UI is available in English and Japanese (switch in the top-right corner; the default follows the browser language).
 
-**Step-by-step tutorial** with screenshots: [English](docs/tutorial/gui.en.md) / [日本語](docs/tutorial/gui.ja.md) — data → train → evaluate → import → inference → API, from a fresh clone and an empty workspace.
+**Step-by-step tutorial** with screenshots: [English](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.ja.md) — data → train → evaluate → import → inference → API, from a fresh clone and an empty workspace.
 
 | Tab | What you can do |
 | :--- | :--- |
@@ -256,7 +256,7 @@ The UI is available in English and Japanese (switch in the top-right corner; the
 
 How it works:
 
-- **Importing Colab weights**: see [Colab guide §5-3](docs/colab_training.md). Upload `model.safetensors` + `model.head_meta.json` (optionally `train_log.jsonl`, `eval.json`, `calibration.json`); files are staged under `models/.staging/` and only moved into `models/<name>/` after validation.
+- **Importing Colab weights**: see [Colab guide §5-3](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md). Upload `model.safetensors` + `model.head_meta.json` (optionally `train_log.jsonl`, `eval.json`, `calibration.json`); files are staged under `models/.staging/` and only moved into `models/<name>/` after validation.
 - **Workspace** (`--workspace`, default `./workspace`, git-ignored): `datasets/<name>/`, `models/<name>/` (weights, `config.yaml` with the applied overrides, `train_log.jsonl`, `eval.json`, `calibration.json`, `bench.json`), `cache/` (Backbone Feature Cache shared across train → calibrate → eval), and `jobs/<id>/` (status, stdout / stderr logs, results). Datasets written by the CLI to `workspace/datasets/<name>` show up automatically.
 - **Jobs** run the regular `kev` CLI as subprocesses in their own process group and collect results via `--result-json`. Training / calibration / evaluation / bench run one at a time to avoid GPU contention; stopping the GUI terminates running jobs.
 - **Model switching** drops the current backend and releases accelerator caches *before* loading the new one (no double residency). While switching, the API keeps answering through the heuristic fallback (`fallback_reason: "switching"`). All sessions are reset because coarse states from another model are not compatible. Re-calibrating the serving model reloads it automatically.
@@ -296,9 +296,9 @@ Every `.safetensors` artifact is saved atomically alongside `<stem>.head_meta.js
 
 ## CommandInfer Integration & Google Colab Training
 
-- **AI Agent Integration (Startup)**: See [docs/agent_integration.en.md](docs/agent_integration.en.md) ([日本語](docs/agent_integration.ja.md)) for the 5-minute quickstart, the Fail-Open Python client (`commandkev.client`: standard-library HTTP, `pydantic` schema validation), the LLM-free sample loop (`examples/agent_loop.py`) and Claude Code hooks (`examples/claude_code_hooks/`).
-- **CommandInfer Integration**: See [docs/commandinfer_integration.md](docs/commandinfer_integration.md) for the 3-file integration guide (FastAPI sub-router mount with shared `asyncio.Semaphore` and sidecar launch for `CommandInfer`).
-- **Google Colab Training & MLX Weight Transfer**: See [docs/colab_training.md](docs/colab_training.md) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
+- **AI Agent Integration (Startup)**: See [docs/agent_integration.en.md](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md) ([日本語](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.ja.md)) for the 5-minute quickstart, the Fail-Open Python client (`commandkev.client`: standard-library HTTP, `pydantic` schema validation), the LLM-free sample loop (`examples/agent_loop.py`) and Claude Code hooks (`examples/claude_code_hooks/`).
+- **CommandInfer Integration**: See [docs/commandinfer_integration.md](https://github.com/Kewton/CommandKev/blob/main/docs/commandinfer_integration.md) for the 3-file integration guide (FastAPI sub-router mount with shared `asyncio.Semaphore` and sidecar launch for `CommandInfer`).
+- **Google Colab Training & MLX Weight Transfer**: See [docs/colab_training.md](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
 
 ---
 
@@ -333,4 +333,4 @@ The MLX blocks, trainer, and session aggregation are ported from the author's ow
 
 ## Independent Clean-Room Implementation Disclaimer
 
-CommandKev is an independent open-source implementation licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). It was written from the publicly available PHOTON paper and the author's own [photon-mlx](https://github.com/Kewton/photon-mlx) project. It is not affiliated with, endorsed by, or derived from the official PHOTON / Fujitsu Kozuchi PHOTON implementation, any other proprietary codebase, or any third-party model provider. "PHOTON" refers to the architecture described in the cited paper; references to it in this repository describe conceptual inspiration only. Any pretrained backbone weights referenced in configuration examples (e.g., Qwen models) are downloaded directly by the user from their respective upstream sources under their own licenses and are not redistributed with this repository.
+CommandKev is an independent open-source implementation licensed under the Apache License, Version 2.0 (see [LICENSE](https://github.com/Kewton/CommandKev/blob/main/LICENSE) and [NOTICE](https://github.com/Kewton/CommandKev/blob/main/NOTICE)). It was written from the publicly available PHOTON paper and the author's own [photon-mlx](https://github.com/Kewton/photon-mlx) project. It is not affiliated with, endorsed by, or derived from the official PHOTON / Fujitsu Kozuchi PHOTON implementation, any other proprietary codebase, or any third-party model provider. "PHOTON" refers to the architecture described in the cited paper; references to it in this repository describe conceptual inspiration only. Any pretrained backbone weights referenced in configuration examples (e.g., Qwen models) are downloaded directly by the user from their respective upstream sources under their own licenses and are not redistributed with this repository.
