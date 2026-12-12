@@ -552,6 +552,7 @@ def test_up_unmanaged_warns_on_mode_and_keeps_preset_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(daemon, "probe_health", lambda host, port: _health(mode="shadow"))
+    monkeypatch.setattr(daemon, "probe_gui_info", lambda host, port: None)
 
     result = daemon.cmd_up(_up_args(preset="qwen3-0.6b", mode="active"))
 
@@ -878,6 +879,8 @@ def test_down_keeps_state_when_process_survives(monkeypatch: pytest.MonkeyPatch)
 
 def test_status_running_unmanaged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(daemon, "probe_health", lambda host, port: _health())
+    monkeypatch.setattr(daemon, "probe_metrics", lambda host, port: None)
+    monkeypatch.setattr(daemon, "probe_gui_info", lambda host, port: None)
     monkeypatch.setattr(daemon, "_pid_alive", lambda pid: False)
     monkeypatch.setattr(daemon, "_is_commandkev_process", lambda pid: False)
 
