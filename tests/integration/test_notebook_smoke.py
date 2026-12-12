@@ -1,8 +1,9 @@
 """Execute the Colab quickstart notebook's cells offline on CPU (#69).
 
-The notebook is split into tagged cells. This test runs the real ``helpers``,
-``part1``, ``part2`` and ``part3`` cells in one namespace, replacing only the
-settings that need a GPU, a network or OAuth.
+The notebook is split into tagged cells. These tests run the real ``params``,
+``helpers``, ``setup``, ``part1``, ``part2`` and ``part3`` cells in one
+namespace, replacing only the settings that need a GPU, a network, OAuth or a
+real server process. Every filesystem path is redirected under ``tmp_path``.
 """
 
 from __future__ import annotations
@@ -42,7 +43,21 @@ def _cell_by_tag(notebook: dict[str, Any], tag: str) -> dict[str, Any]:
 
 def _exec_cell(namespace: dict[str, Any], notebook: dict[str, Any], tag: str) -> None:
     source = _source(_cell_by_tag(notebook, tag))
-    exec(compile(source, f"<notebook:{tag}>", "exec"), namespace)
+    code = compile(source, f"<notebook:{tag}>", "exec", dont_inherit=True)
+    exec(code, namespace)
+
+
+def _prepare(
+    notebook: dict[str, Any], namespace: dict[str, Any], *, use_google_drive: bool = False
+) -> dict[str, Any]:
+    """Run the real params, helpers and setup cells with the install skipped."""
+    _exec_cell(namespace, notebook, "params")
+    namespace["USE_GOOGLE_DRIVE"] = False
+    namespace["HF_TOKEN_SECRET"] = ""
+    _exec_cell(namespace, notebook, "helpers")
+    _exec_cell(namespace, notebook, "setup")
+    namespace["USE_GOOGLE_DRIVE"] = use_google_drive
+    return namespace
 
 
 @pytest.fixture()
@@ -54,16 +69,22 @@ def notebook() -> dict[str, Any]:
 def notebook_ns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv("KEV_NOTEBOOK_SKIP_INSTALL", "1")
     monkeypatch.setenv("KEV_WORK_ROOT", str(tmp_path / "workspace"))
+    monkeypatch.setenv("KEV_DRIVE_ROOT", str(tmp_path / "workspace"))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf_home"))
+    monkeypatch.delenv("KEV_PART1_BASE_URL", raising=False)
     return {"__name__": "colab_quickstart_smoke"}
 
 
 def test_notebook_extracts_bundled_configs_into_an_empty_directory(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], tmp_path: Path
 ) -> None:
-    _exec_cell(notebook_ns, notebook, "helpers")
+    _prepare(notebook, notebook_ns)
+    hf_home = Path(notebook_ns["os"].environ["HF_HOME"])
+    assert hf_home.is_dir()
+    assert tmp_path in hf_home.parents
+
     destination = tmp_path / "empty" / "configs"
     paths = notebook_ns["extract_bundled_configs"](destination)
-
     assert {"train_default.yaml", "preset_qwen3_0.6b.yaml"} <= set(paths)
     for name, path in paths.items():
         assert path == destination / name
@@ -75,34 +96,43 @@ def test_notebook_extracts_bundled_configs_into_an_empty_directory(
 
 
 def test_notebook_part1_emits_a_nudge_on_the_third_failure(
-    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+    notebook: dict[str, Any],
+    notebook_ns: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _exec_cell(notebook_ns, notebook, "helpers")
+    _prepare(notebook, notebook_ns)
     with live_server(ServeConfig(backend="heuristic", mode="active")) as url:
+        monkeypatch.setenv("KEV_PART1_BASE_URL", url)
         notebook_ns["PART1_BACKEND"] = "heuristic"
-        notebook_ns["PART1_BASE_URL"] = url
         _exec_cell(notebook_ns, notebook, "part1")
 
     compression = notebook_ns["PART1_COMPRESSION"]
     assert compression["backend_used"] == "heuristic"
     assert compression["fallback_used"] is False
-    assert compression["tokens_in"] >= compression["tokens_out"] >= 1
-    assert 0.0 <= compression["reduction"] <= 1.0
-    assert compression["selected_text"]
+    assert compression["tokens_out"] < compression["tokens_in"]
+    assert "ZeroDivisionError" in compression["selected_text"]
+    assert 0.0 < compression["reduction"] <= 1.0
 
+    nudge_result = notebook_ns["PART1_NUDGE_RESULT"]
+    assert nudge_result["backend_used"] == "heuristic"
+    assert nudge_result["fallback_used"] is False
     nudges = notebook_ns["PART1_NUDGES"]
     assert [nudge["trigger"] for nudge in nudges] == ["semantic_error_repeat"]
     assert nudges[0]["step"] == 6
     assert nudges[0]["nudge"].startswith("[Kev Advisory] Same error pattern repeated 3x")
 
+    output = capsys.readouterr().out
+    assert "fallback_used = False" in output
+    assert "Nudge fallback_used = False" in output
+
 
 def test_notebook_part2_and_part3_produce_a_verified_zip(
     notebook: dict[str, Any], notebook_ns: dict[str, Any]
 ) -> None:
-    _exec_cell(notebook_ns, notebook, "helpers")
+    _prepare(notebook, notebook_ns)
     notebook_ns.update(
         {
-            "USE_GOOGLE_DRIVE": False,
             "DATA_MODE": "synthetic",
             "CONFIG_PRESET": "train_default.yaml",
             "EPOCHS": 1,
@@ -130,6 +160,7 @@ def test_notebook_part2_and_part3_produce_a_verified_zip(
     assert head_meta["weights_sha256"] == weights_sha256
 
     _exec_cell(notebook_ns, notebook, "part3")
+    assert notebook_ns["PART3_DRIVE_COPY_SKIPPED"] is False
     zip_path = Path(notebook_ns["PART3_ZIP_PATH"])
     assert zip_path.is_file()
 
@@ -144,3 +175,149 @@ def test_notebook_part2_and_part3_produce_a_verified_zip(
         assert set(entries) == names - {"SHA256SUMS.txt"}
         for name, digest in entries.items():
             assert hashlib.sha256(archive.read(name)).hexdigest() == digest
+
+
+def test_notebook_part3_skips_the_drive_copy_when_paths_are_identical(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _prepare(notebook, notebook_ns, use_google_drive=True)
+    notebook_ns.update(
+        {
+            "DATA_MODE": "synthetic",
+            "CONFIG_PRESET": "train_default.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 4,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": True,
+        }
+    )
+    _exec_cell(notebook_ns, notebook, "part2")
+    _exec_cell(notebook_ns, notebook, "part3")
+
+    assert notebook_ns["PART3_DRIVE_COPY_SKIPPED"] is True
+    zip_path = Path(notebook_ns["PART3_ZIP_PATH"])
+    assert zip_path.is_file()
+    assert zip_path.parent == Path(notebook_ns["os"].environ["KEV_WORK_ROOT"]) / "exports"
+    assert "already in the Google Drive export directory" in capsys.readouterr().out
+
+
+def test_notebook_part1_calls_down_and_keeps_the_up_error(
+    notebook: dict[str, Any],
+    notebook_ns: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _prepare(notebook, notebook_ns)
+    monkeypatch.delenv("KEV_PART1_BASE_URL", raising=False)
+    calls: list[tuple[tuple[str, ...], bool]] = []
+
+    def fake_run_kev(*args: Any, check: bool = True) -> Any:
+        calls.append((tuple(str(arg) for arg in args), check))
+        if args[0] == "up":
+            raise RuntimeError("simulated up failure")
+        if args[0] == "down":
+            return notebook_ns["CommandResult"](returncode=1, stdout='{"status": "error"}')
+        return notebook_ns["CommandResult"](returncode=0, stdout="")
+
+    notebook_ns["run_kev"] = fake_run_kev
+    notebook_ns["PART1_BACKEND"] = "preset"
+    with pytest.raises(RuntimeError, match="simulated up failure"):
+        _exec_cell(notebook_ns, notebook, "part1")
+
+    assert [call[0][0] for call in calls] == ["pull", "up", "down"]
+    assert calls[-1][0][:2] == ("down", "--json")
+    assert calls[-1][1] is False
+    output = capsys.readouterr().out
+    assert "GPU memory released" not in output
+    assert "did not confirm a stop" in output
+
+
+def test_notebook_part1_heuristic_starts_its_own_server_and_ignores_stale_url(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prepare(notebook, notebook_ns)
+    monkeypatch.delenv("KEV_PART1_BASE_URL", raising=False)
+    calls: list[tuple[tuple[str, ...], bool]] = []
+    seen_urls: list[str] = []
+
+    def fake_run_kev(*args: Any, check: bool = True) -> Any:
+        calls.append((tuple(str(arg) for arg in args), check))
+        if args[0] == "down":
+            return notebook_ns["CommandResult"](returncode=0, stdout='{"status": "stopped"}')
+        return notebook_ns["CommandResult"](returncode=0, stdout="")
+
+    def fake_compression(url: str, token_budget: int = 60) -> dict[str, Any]:
+        seen_urls.append(url)
+        return {
+            "backend_used": "heuristic",
+            "fallback_used": False,
+            "tokens_in": 10,
+            "tokens_out": 5,
+            "reduction": 0.5,
+            "server_latency_ms": 1.0,
+        }
+
+    def fake_nudge(url: str) -> dict[str, Any]:
+        seen_urls.append(url)
+        return {"nudges": [], "backend_used": "heuristic", "fallback_used": False}
+
+    notebook_ns["run_kev"] = fake_run_kev
+    notebook_ns["compression_demo"] = fake_compression
+    notebook_ns["nudge_demo"] = fake_nudge
+    notebook_ns["PART1_BASE_URL"] = "http://127.0.0.1:9"  # stale value from an earlier run
+    notebook_ns["PART1_BACKEND"] = "heuristic"
+    _exec_cell(notebook_ns, notebook, "part1")
+
+    assert calls[0][0] == (
+        "up",
+        "--backend",
+        "heuristic",
+        "--mode",
+        "active",
+        "--wait-timeout",
+        "60",
+    )
+    assert calls[-1][0][:2] == ("down", "--json")
+    assert seen_urls == ["http://127.0.0.1:8081", "http://127.0.0.1:8081"]
+
+
+def test_notebook_part2_rejects_an_unknown_data_mode(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    notebook_ns.update(
+        {
+            "DATA_MODE": "bogus",
+            "CONFIG_PRESET": "train_default.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 4,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": False,
+        }
+    )
+    with pytest.raises(ValueError, match="Unknown DATA_MODE"):
+        _exec_cell(notebook_ns, notebook, "part2")
+
+
+def test_notebook_sample_traces_falls_back_without_overwriting_the_form(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    notebook_ns.update(
+        {
+            "DATA_MODE": "sample_traces",
+            "CONFIG_PRESET": "train_default.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 4,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": False,
+        }
+    )
+    _exec_cell(notebook_ns, notebook, "part2")
+
+    assert notebook_ns["DATA_MODE"] == "sample_traces"
+    assert notebook_ns["data_mode"] == "synthetic"
+    data_dir = Path(notebook_ns["DATA_DIR"])
+    assert data_dir.name == "synthetic"
+    assert data_dir.parent.is_dir()
+    assert "switching to synthetic data" in capsys.readouterr().out
