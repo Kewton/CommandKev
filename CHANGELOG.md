@@ -23,6 +23,19 @@ Zero-friction onboarding (milestone v0.2.1, tracking #29).
 ### Fixed
 - `build_backbone` with `backend: auto` on MLX, and the legacy keys in `configs/serve_qwen3_0.6b.yaml` (#30).
 
+## [0.2.0] - 2026-12-09
+
+### Added
+- **Post-Tool Stateful Guard v2 (zero retraining)**: reuses the `v0.1.2` `qwen3-0.6b` preset weights unchanged and adds two session sensors on top of `score_spans`.
+  - `semantic_error_repeat`: detects repeated identical or near-identical tool failures across edits (`error_type` gate, `cos64 >= 0.90`, hybrid `0.4 * cos64 + 0.6 * normalized_jaccard >= 0.72`, `streak >= 3`, reset on `bash_ok`), reusing the already computed 64d span vectors at no extra inference cost.
+  - `exploration_stagnation`: detects read-only exploration loops (`read_only_streak >= 14`, `cold_read_streak >= 6`, `no_edit_turn_cap == 26`) while no source file has been edited, ignoring scratch `repro*` and `/tmp/*` files.
+- Optional `advisory` response field carrying a one-line soft nudge (`cooldown_turns = 4`, shadow-mode safe). Past turns are never rewritten and nothing is hard-blocked, so the APC prefix cache is preserved and existing clients are unaffected.
+
+### Verified E2E Results (SWE-bench Verified 24 tasks, 4-parallel, `max_iterations=40`, 1800s cap, `oMLX 0.8.5` `Qwen4-35B-A3B-oQ4e-mtp`)
+- Resolved: **11/24 (45.8%)**, identical to Kev OFF and `v0.1.2`
+- Empty patches: **4 → 3** (-25.0%); batch wall-clock **-11.4%**; median / max tail latency **-18.4% / -21.4%**; total GPU request time **-13.6%**; peak inference RSS **-24.6%** (vs Kev OFF)
+- Sidecar latency **p50 42.1 ms / p95 108.2 ms**, **0 / 1,139 fallbacks**, 0 errors
+
 ## [0.1.2] - 2026-12-08
 
 ### Added
