@@ -5,11 +5,13 @@
 page. Repository-relative links (``docs/...``, ``examples/...``) and images
 there break; they must be absolute GitHub URLs instead.
 
-Extraction and judgement are separate so each rule can be tested on its own:
-``extract_targets`` finds inline links (with optional titles), reference-style
-definitions and HTML ``href`` / ``src`` attributes; the ``find_*`` helpers
-decide whether a target is repository-relative, a mismatched image URL, or a
-repository URL whose path does not exist.
+Extraction and judgement are separate so each rule can be tested on its own.
+``extract_targets`` scans every destination after ``](`` and, independently,
+every markdown image, so a badge such as ``[![icon](img)](url)`` yields both
+``img`` and ``url``. It also reads reference-style definitions/usages and
+``href`` / ``src`` attributes inside HTML tags. The ``find_*`` helpers decide
+whether a target is repository-relative, an image that uses a GitHub blob-view
+URL, or a repository URL whose path does not exist.
 """
 
 from __future__ import annotations
@@ -27,22 +29,32 @@ TREE_BASE = "https://github.com/Kewton/CommandKev/tree/main/"
 RAW_BASE = "https://raw.githubusercontent.com/Kewton/CommandKev/main/"
 ABSOLUTE_PREFIXES = ("http://", "https://", "#", "mailto:")
 
-# Inline links/images, including a title and angle-bracketed targets. The text
-# part tolerates one nested pair of brackets so ``[![badge](img)](url)`` is
-# read as a link to ``url``.
-INLINE_RE = re.compile(
-    r"(?P<bang>!?)\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]"
-    r"\(\s*<?(?P<target>[^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
+# Any github.com/<owner>/<repo>/blob/ URL is a viewer page, not an image file.
+GITHUB_BLOB_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?github\.com/[^/\s]+/[^/\s]+/blob/", re.IGNORECASE
 )
 
-# Reference-style definitions, e.g. ``[guide]: docs/guide.md "Title"``.
+# ``](target)`` scans (every inline link and image destination) and
+# ``![alt](target)`` scans (markdown images) are independent, so nesting in a
+# badge exposes both the inner image and the outer link.
+INLINE_LINK_RE = re.compile(
+    r"\]\(\s*<?(?P<target>[^)\s>]+)>?"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+)
+INLINE_IMAGE_RE = re.compile(
+    r"!\[[^\]\n]*\]\(\s*<?(?P<target>[^)\s>]+)>?"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+)
+
+# Reference-style definitions and image usages (``![alt][id]``).
 REFERENCE_DEF_RE = re.compile(
     r"^[ \t]{0,3}\[(?P<label>[^\]\n]+)\]:[ \t]*<?(?P<target>[^>\s]+)>?"
     r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$",
     re.MULTILINE,
 )
+REFERENCE_IMAGE_USE_RE = re.compile(r"!\[(?P<alt>[^\]\n]*)\]\[(?P<label>[^\]\n]*)\]")
 
-IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+HTML_TAG_RE = re.compile(r"<(?P<name>[a-zA-Z][a-zA-Z0-9:-]*)\b[^>]*>", re.DOTALL)
 HTML_ATTR_RE = re.compile(
     r"(?<![\w-])(?P<name>href|src)\s*=\s*"
     r"(?:\"(?P<dquoted>[^\"]*)\"|'(?P<squoted>[^']*)'|(?P<unquoted>[^\s>]+))",
@@ -63,20 +75,32 @@ def _attribute_value(match: re.Match[str]) -> str:
     return ""
 
 
-def extract_targets(text: str) -> list[Target]:
-    targets = [
-        Target(match.group("target"), bool(match.group("bang")))
-        for match in INLINE_RE.finditer(text)
-    ]
-    targets += [Target(match.group("target"), False) for match in REFERENCE_DEF_RE.finditer(text)]
+def _normalize_label(label: str) -> str:
+    return " ".join(label.split()).casefold()
 
-    image_spans = [match.span() for match in IMG_TAG_RE.finditer(text)]
-    for match in HTML_ATTR_RE.finditer(text):
-        value = _attribute_value(match)
-        if not value:
-            continue
-        is_image = any(start <= match.start() < end for start, end in image_spans)
-        targets.append(Target(value, is_image))
+
+def extract_targets(text: str) -> list[Target]:
+    targets: list[Target] = []
+
+    targets.extend(Target(match.group("target"), False) for match in INLINE_LINK_RE.finditer(text))
+    targets.extend(Target(match.group("target"), True) for match in INLINE_IMAGE_RE.finditer(text))
+
+    image_labels = {
+        _normalize_label(match.group("label") or match.group("alt"))
+        for match in REFERENCE_IMAGE_USE_RE.finditer(text)
+    }
+    for match in REFERENCE_DEF_RE.finditer(text):
+        label = _normalize_label(match.group("label"))
+        targets.append(Target(match.group("target"), label in image_labels))
+
+    # href / src count only when they appear inside an HTML tag.
+    for tag in HTML_TAG_RE.finditer(text):
+        is_image = tag.group("name").lower() == "img"
+        for attr in HTML_ATTR_RE.finditer(tag.group(0)):
+            value = _attribute_value(attr)
+            if value:
+                targets.append(Target(value, is_image))
+
     return targets
 
 
@@ -92,7 +116,7 @@ def find_blob_images(targets: list[Target]) -> list[str]:
     return [
         target.target
         for target in targets
-        if target.is_image and target.target.startswith(BLOB_BASE)
+        if target.is_image and GITHUB_BLOB_URL_RE.match(target.target)
     ]
 
 
@@ -144,7 +168,7 @@ def test_readme_has_no_repository_relative_links() -> None:
 def test_readme_images_do_not_use_github_blob_urls() -> None:
     blob_images = find_blob_images(_readme_targets())
     assert blob_images == [], (
-        "README.md images must use raw.githubusercontent.com, not blob/main; "
+        "README.md images must use raw.githubusercontent.com, not a github.com blob URL; "
         f"PyPI does not render blob URLs: {blob_images}"
     )
 
@@ -158,25 +182,53 @@ def test_readme_repository_urls_point_to_existing_paths() -> None:
     assert invalid == [], f"README.md links to missing or escaping paths: {invalid}"
 
 
+def test_readme_badges_are_inspected() -> None:
+    values = [target.target for target in _readme_targets()]
+    assert "https://img.shields.io/badge/License-Apache_2.0-blue.svg" in values
+    assert "https://github.com/Kewton/CommandKev/blob/main/LICENSE" in values
+
+
 def _mixed_markdown() -> str:
     return (
         '[titled](docs/one.md "A title")\n'
+        "[paren title](docs/one-paren.md (paren))\n"
         "[definition]: docs/two.md\n"
         '<a href="docs/three.md">html link</a>\n'
         '<img src="docs/html-image.gif" alt="html image">\n'
         "![markdown image](docs/markdown-image.gif)\n"
         "![blob image](https://github.com/Kewton/CommandKev/blob/main/docs/blob.gif)\n"
+        "[![relative badge](docs/badge-relative.png)](https://example.com/page)\n"
+        "[![blob badge](https://github.com/Kewton/CommandKev/blob/main/docs/badge-blob.png)]"
+        "(https://example.com/other)\n"
+        "![ref image][ref-pic]\n"
+        "[ref-pic]: https://github.com/other/repo/blob/main/docs/ref.png\n"
+        'href="docs/outside.md" and src="docs/outside.gif"\n'
     )
 
 
 def test_extract_targets_handles_every_link_style() -> None:
     values = [target.target for target in extract_targets(_mixed_markdown())]
-    assert "docs/one.md" in values  # inline link with a title
+    assert "docs/one.md" in values  # inline link with a quoted title
+    assert "docs/one-paren.md" in values  # inline link with a parenthesised title
     assert "docs/two.md" in values  # reference-style definition
     assert "docs/three.md" in values  # HTML href
     assert "docs/html-image.gif" in values  # HTML img src
     assert "docs/markdown-image.gif" in values  # markdown image
-    assert "https://github.com/Kewton/CommandKev/blob/main/docs/blob.gif" in values
+    assert "docs/badge-relative.png" in values  # image nested in a badge
+    assert "https://example.com/page" in values  # link wrapping that badge
+    # href / src outside an HTML tag are not link targets.
+    assert "docs/outside.md" not in values
+    assert "docs/outside.gif" not in values
+
+
+def test_extract_targets_marks_nested_and_reference_images() -> None:
+    targets = extract_targets(_mixed_markdown())
+    assert Target("docs/badge-relative.png", True) in targets
+    assert (
+        Target("https://github.com/Kewton/CommandKev/blob/main/docs/badge-blob.png", True)
+        in targets
+    )
+    assert Target("https://github.com/other/repo/blob/main/docs/ref.png", True) in targets
 
 
 def test_judgement_flags_relative_links_and_blob_images() -> None:
@@ -184,14 +236,18 @@ def test_judgement_flags_relative_links_and_blob_images() -> None:
 
     assert set(find_relative_targets(targets)) == {
         "docs/one.md",
+        "docs/one-paren.md",
         "docs/two.md",
         "docs/three.md",
         "docs/html-image.gif",
         "docs/markdown-image.gif",
+        "docs/badge-relative.png",
     }
-    assert find_blob_images(targets) == [
-        "https://github.com/Kewton/CommandKev/blob/main/docs/blob.gif"
-    ]
+    assert set(find_blob_images(targets)) == {
+        "https://github.com/Kewton/CommandKev/blob/main/docs/blob.gif",
+        "https://github.com/Kewton/CommandKev/blob/main/docs/badge-blob.png",
+        "https://github.com/other/repo/blob/main/docs/ref.png",
+    }
 
 
 def test_path_judgement_requires_files_for_raw_and_paths_for_blob(tmp_path: Path) -> None:
