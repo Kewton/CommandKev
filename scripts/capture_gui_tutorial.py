@@ -168,9 +168,15 @@ class Capture:
         p = self.page
         p.add_init_script(f"localStorage.setItem('commandkev.gui.lang', '{self.lang}')")
 
-        # 1. Data
-        self.goto("data")
+        # 1. Home (default screen)
+        self.goto("home")
         self.shot("01-start")
+
+        # 2. Data
+        self.goto("data")
+        self.page.get_by_role(
+            "button", name=f"+ {self.t('データセットを作成', 'Create dataset')}"
+        ).click()
         create = self.panel(self.t("データセットを作成", "Create dataset"))
         create.locator("input[name=name]").fill(DATASET)
         self.shot("02-data-synthetic-form", create)
@@ -180,13 +186,18 @@ class Capture:
         self.wait_jobs()
         self.goto("data")
         p.locator("tr.clickable", has_text=DATASET).click()
-        p.wait_for_timeout(1200)
-        self.shot("03-data-detail")
+        p.locator(".drawer").wait_for()
+        p.wait_for_timeout(1000)
+        self.shot("03-data-detail", p.locator(".drawer"))
+        p.keyboard.press("Escape")
+        self.page.get_by_role(
+            "button", name=f"+ {self.t('データセットを作成', 'Create dataset')}"
+        ).click()
         create = self.panel(self.t("データセットを作成", "Create dataset"))
         create.get_by_role("button", name=self.t("公開 SWE コーパス", "Public SWE corpus")).click()
         self.shot("04-data-corpus-form", create)
 
-        # 2. Train (dummy backbone: seconds on CPU)
+        # 3. Train (dummy backbone: seconds on CPU)
         self.goto(f"train?dataset={DATASET}")
         form = self.panel(self.t("学習ジョブを作成", "New training job"))
         form.locator("select[name=preset]").select_option("preset_qwen3_0.6b.yaml")
@@ -194,6 +205,10 @@ class Capture:
         self.shot("05-train-preset-qwen", form)
         form.locator("select[name=preset]").select_option("train_default.yaml")
         form.locator("input[name=model_name]").fill(MODEL)
+        form.locator(
+            "details",
+            has_text=self.t("詳細設定（ハイパラ上書き）", "Advanced overrides (hyperparameters)"),
+        ).locator("summary").click()
         form.locator("input[name=epochs]").fill("3")
         p.wait_for_timeout(500)
         self.shot("06-train-form")
@@ -202,26 +217,35 @@ class Capture:
         self.goto("train")
         self.shot("07-train-progress", self.panel(self.t("進捗", "Progress")))
 
-        # 3. Jobs
+        # 4. Jobs (details open in the right-hand drawer)
         self.goto("jobs")
         p.locator("tr.clickable", has_text=MODEL).first.click()
+        p.locator(".drawer").wait_for()
         p.wait_for_timeout(1500)
-        self.shot("08-jobs-detail")
+        self.shot("08-jobs-detail", p.locator(".drawer"))
 
-        # 4. Models: bench, then detail
+        # 5. Models: bench inside the details drawer
         self.goto(f"models?id={MODEL}")
-        p.wait_for_timeout(1200)
-        p.get_by_role("button", name=self.t("ベンチ", "Bench"), exact=True).click()
+        p.locator(".drawer").wait_for()
+        p.wait_for_timeout(1000)
+        drawer = p.locator(".drawer")
+        drawer.get_by_role("button", name=self.t("ベンチ", "Bench"), exact=True).click()
         self.wait_jobs()
         self.goto(f"models?id={MODEL}")
-        p.wait_for_timeout(1500)
-        detail = self.panel(self.t(f"モデル: {MODEL}", f"Model: {MODEL}"))
-        bench_btn = detail.get_by_role("button", name=self.t("ベンチ", "Bench"), exact=True)
-        self.shot("09-model-detail", detail, until=bench_btn)
+        p.locator(".drawer").wait_for()
+        p.wait_for_timeout(1200)
+        drawer = p.locator(".drawer")
+        bench_btn = drawer.get_by_role("button", name=self.t("ベンチ", "Bench"), exact=True)
+        self.shot("09-model-detail", drawer, until=bench_btn)
 
-        # 5. Import (files of the model trained above stand in for Colab outputs)
-        imp = self.panel(self.t("モデルを取り込む", "Import a model"))
-        imp.scroll_into_view_if_needed()
+        # 6. Import modal (files of the model trained above stand in for Colab outputs)
+        p.keyboard.press("Escape")
+        self.page.get_by_role(
+            "button",
+            name=f"+ {self.t('Colab 等からモデルを取り込む', 'Import weights (Colab etc.)')}",
+        ).click()
+        imp = p.locator(".modal")
+        imp.wait_for()
         src = self.ws / "models" / MODEL
         names = [
             "model.safetensors",
@@ -233,41 +257,72 @@ class Capture:
         for i, fname in enumerate(names):
             imp.locator("input[type=file]").nth(i).set_input_files(str(src / fname))
         imp.locator("input[placeholder='colab-qwen3-0.6b-001']").fill(IMPORTED)
-        p.wait_for_timeout(500)
+        p.wait_for_timeout(700)
         self.shot("10-import-form", imp)
         imp.get_by_role("button", name=self.t("取り込む", "Import"), exact=True).click()
         p.wait_for_timeout(4000)
         self.goto("models")
-        self.shot("11-models-list", self.panel(self.t("モデル", "Models")))
+        self.shot(
+            "11-models-list",
+            self.panel(
+                self.t(
+                    "すべてのモデル（公式プリセット・ローカルモデル）",
+                    "All models (official presets & workspace models)",
+                )
+            ),
+        )
 
-        # 6. Inference with the qwen3-0.6b preset
-        self.goto("inference")
-        p.locator("section.panel").first.locator("select").first.select_option(PRESET_MODEL)
-        p.get_by_role("button", name=self.t("切り替え", "Switch"), exact=True).click()
+        # 7. Switch to the qwen3-0.6b preset from the model drawer
+        self.goto("models")
+        p.locator("tr.clickable", has_text="qwen3-0.6b").first.click()
+        p.locator(".drawer").wait_for()
+        p.locator(".drawer").get_by_role("button", name=self.t("使う", "Use"), exact=True).click()
         p.wait_for_selector(".modal")
-        self.shot("12-inference-switch-confirm")
+        self.shot("12-inference-switch-confirm", p.locator(".modal"))
         p.locator(".modal button.primary").click()
         self.wait_serving(PRESET_MODEL)
-        self.goto("inference")
-        self.shot("13-inference-model", p.locator("section.panel").first)
+        self.goto("home")
+        p.wait_for_timeout(1200)
+        self.shot("13-inference-model", p.locator(".hero-banner"))
 
-        spans = self.panel(self.t("動作確認: Score Spans", "Try it: Score Spans"))
-        spans.get_by_role("button", name="score_spans").click()
-        spans.locator("table").first.wait_for()
+        # 8. Playground: run the large pytest scenario
+        self.goto("playground")
+        play = self.panel(
+            self.t(
+                "Post-Tool 圧縮 & Guard v2（主軸・推奨）",
+                "Post-Tool Compression & Guard v2 (Recommended)",
+            )
+        )
+        play.get_by_role(
+            "button",
+            name=self.t("大規模 pytest ログ（圧縮を体感）", "Large pytest log (compression)"),
+        ).click()
+        play.locator(".compare-grid").wait_for()
         p.wait_for_timeout(800)
-        self.shot("14-score-spans", spans, until=spans.locator("table").first)
+        self.shot("14-score-spans", play, until=play.locator(".compare-grid"))
 
-        guard = self.panel(self.t("動作確認: Guard", "Try it: Guard"))
-        guard.get_by_role("button", name="guard").first.click()
+        # 9. Pre-Tool Guard (Experimental) + a session event
+        play.get_by_role(
+            "button",
+            name=self.t("Pre-Tool Guard（Experimental）", "Pre-Tool Guard (Experimental)"),
+        ).click()
+        guard = self.panel(
+            self.t("Pre-Tool Guard（Experimental）", "Pre-Tool Guard (Experimental)")
+        )
+        guard.get_by_role("button", name=self.t("guard を試す", "Run guard")).click()
         guard.locator("table").first.wait_for()
-        sess = guard.locator("form").nth(1)
-        sess.locator("select[name=event_type]").select_option("failure")
-        sess.locator("input[name=error_type]").fill("ZeroDivisionError")
-        sess.locator("button[type=submit]").click()
+        guard.locator("select[name=event_type]").select_option("failure")
+        guard.locator("input[name=event_error]").fill("ZeroDivisionError")
+        guard.get_by_role("button", name=self.t("イベント送信", "Send event")).click()
         p.wait_for_timeout(1200)
         self.shot("15-guard-session", guard, until=guard.locator("pre").last)
 
-        self.shot("16-api-endpoints", self.panel(self.t("API エンドポイント", "API endpoints")))
+        # 10. Integrate: endpoint list
+        self.goto("integrate")
+        self.shot(
+            "16-api-endpoints",
+            self.panel(self.t("API エンドポイント一覧", "API endpoints")),
+        )
 
         # 7. Swagger UI (language independent, but captured per folder for simplicity)
         p.goto(f"{self.base}/docs")
