@@ -349,40 +349,37 @@ index 263197b..284acb4 100644
         "error_type": "error TS2322",
         "error_message": "Type 'string' is not assignable to type 'number'",
         "test_path": "",
-        "first_command": "npx tsc --showConfig && npx tsc --noEmit",
+        "first_command": "npx jest --runInBand --verbose && npx tsc --noEmit",
         "retest_command": "npx tsc --noEmit --pretty false",
         "drift_file": "src/metrics.ts",
         "language": "typescript",
         "name": "ts2_amount",
         "fail_log": """\
-{
-    "compilerOptions": {
-        "target": "es2020",
-        "module": "commonjs",
-        "strict": true,
-        "esModuleInterop": true,
-        "skipLibCheck": true,
-        "types": [
-            "jest"
-        ],
-        "allowSyntheticDefaultImports": true,
-        "noImplicitAny": true,
-        "noImplicitThis": true,
-        "strictNullChecks": true,
-        "strictFunctionTypes": true,
-        "strictBindCallApply": true,
-        "strictPropertyInitialization": true,
-        "strictBuiltinIteratorReturn": true,
-        "alwaysStrict": true,
-        "useUnknownInCatchVariables": true
-    },
-    "files": [
-        "./src/amount.ts"
-    ],
-    "include": [
-        "src"
-    ]
-}
+PASS src/gamma.test.ts
+  ✓ gamma range (1 ms)
+  ✓ gamma string
+
+PASS src/epsilon.test.ts
+  ✓ epsilon number
+  ✓ epsilon bool
+
+PASS src/delta.test.ts
+  ✓ delta object (1 ms)
+  ✓ delta array
+
+PASS src/alpha.test.ts
+  ✓ alpha adds
+  ✓ alpha joins
+
+PASS src/beta.test.ts
+  ✓ beta true
+  ✓ beta none
+
+Test Suites: 5 passed, 5 total
+Tests:       10 passed, 10 total
+Snapshots:   0 total
+Time:        0.616 s
+Ran all test suites.
 src/amount.ts(3,9): error TS2322: Type 'string' is not assignable to type 'number'.
 """,
         "grep": """\
@@ -565,7 +562,7 @@ index a9b895d..8dd2bed 100644
         "kind": "test",
         "intent": "Fix failing test writes_three_bytes in src/buffer.rs",
         "error_type": "panic",
-        "error_message": "assertion `left == right` failed",
+        "error_message": "assertion failed: self.inner.len() == bytes.len()",
         "test_path": "tests/buffer.rs",
         "first_command": "cargo test --test buffer",
         "retest_command": "cargo test --test buffer --quiet",
@@ -578,39 +575,37 @@ index a9b895d..8dd2bed 100644
    Compiling unicode-ident v1.0.27
    Compiling serde_core v1.0.230
    Compiling zmij v1.0.23
-   Compiling serde_json v1.0.157
-   Compiling thiserror v1.0.69
    Compiling anyhow v1.0.105
+   Compiling serde_json v1.0.157
    Compiling serde v1.0.230
-   Compiling memchr v2.8.4
+   Compiling thiserror v1.0.69
    Compiling itoa v1.0.19
+   Compiling memchr v2.8.4
    Compiling once_cell v1.21.4
    Compiling log v0.4.35
    Compiling syn v2.0.119
    Compiling thiserror-impl v1.0.69
    Compiling sample_app v0.1.0 (.)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.84s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.05s
      Running tests/buffer.rs (target/debug/deps/buffer-a8e556b41f1d36f9)
 
 running 9 tests
-test writes_seven_bytes ... ok
-test writes_eight_bytes ... ok
-test writes_six_bytes ... ok
-test writes_four_bytes ... ok
-test writes_five_bytes ... ok
-test writes_one_byte ... ok
-test writes_two_bytes ... ok
-test writes_zero_bytes ... ok
+test len_after_write ... ok
+test write_empty ... ok
+test new_is_empty ... ok
+test clear_empties ... ok
+test write_eight_bytes ... ok
+test write_multiple_of_four ... ok
+test write_four_bytes ... ok
+test write_zero_bytes ... ok
 test writes_three_bytes ... FAILED
 
 failures:
 
 ---- writes_three_bytes stdout ----
 
-thread 'writes_three_bytes' panicked at src/buffer.rs:21:9:
-assertion `left == right` failed
-  left: 4
- right: 3
+thread 'writes_three_bytes' panicked at src/buffer.rs:23:9:
+assertion failed: self.inner.len() == bytes.len()
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
 
@@ -622,24 +617,27 @@ test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 error: test failed, to rerun pass `--test buffer`
 """,
         "grep": """\
-15:    pub fn write_all(&mut self, bytes: &[u8]) {
-16:        let mut written = 0;
-17:        while written < bytes.len() {
-18:            self.inner.push(bytes[written]);
-19:            written += 1;
-21:        assert_eq!(written + if bytes.len() == 3 { 1 } else { 0 }, bytes.len());
+11:    pub fn len(&self) -> usize {
+12:        self.inner.len()
+19:    pub fn write_all(&mut self, bytes: &[u8]) {
+20:        for chunk in bytes.chunks_exact(4) {
+23:        assert!(self.inner.len() == bytes.len());
 """,
         "diff": """\
 diff --git a/src/buffer.rs b/src/buffer.rs
-index b7dca63..1cf25df 100644
+index 39c8524..657d463 100644
 --- a/src/buffer.rs
 +++ b/src/buffer.rs
-@@ -18,6 +18,6 @@ impl Buffer {
-             self.inner.push(bytes[written]);
-             written += 1;
+@@ -17,9 +17,9 @@ impl Buffer {
+     }
+
+     pub fn write_all(&mut self, bytes: &[u8]) {
+-        for chunk in bytes.chunks_exact(4) {
++        for chunk in bytes.chunks(4) {
+             self.inner.extend_from_slice(chunk);
          }
--        assert_eq!(written + if bytes.len() == 3 { 1 } else { 0 }, bytes.len());
-+        assert_eq!(written, bytes.len());
+-        assert!(self.inner.len() == bytes.len());
++        assert_eq!(self.inner.len(), bytes.len());
      }
  }
 """,

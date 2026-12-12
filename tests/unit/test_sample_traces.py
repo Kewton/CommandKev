@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from commandkev.chunkers import chunk_test_log
 from commandkev.cli import main as cli_main
 from commandkev.config import load_train_config
 from commandkev.data import (
@@ -88,6 +89,18 @@ def _grep_content(grep: str, path: str, line: int) -> str:
     match = re.search(rf"^{re.escape(path)}:{line}:(.*)$", grep, re.MULTILINE)
     assert match is not None, (path, line, grep)
     return match.group(1)
+
+
+def _jest_counts(label: str, log: str) -> tuple[int, int, int]:
+    line = re.search(rf"{label}:\s+(.*)$", log, re.MULTILINE)
+    assert line is not None, (label, log)
+    payload = line.group(1)
+    failed_match = re.search(r"(\d+) failed", payload)
+    passed_match = re.search(r"(\d+) passed", payload)
+    total_match = re.search(r"(\d+) total", payload)
+    assert passed_match is not None and total_match is not None
+    failed = int(failed_match.group(1)) if failed_match is not None else 0
+    return failed, int(passed_match.group(1)), int(total_match.group(1))
 
 
 def _diff_old_line(diff: str, line_number: int) -> tuple[str, bool]:
@@ -187,7 +200,7 @@ class TestSampleGeneration:
                 continue
             log = trace.tool_outputs[0].text
             if "error TS" in log:
-                assert "Test Suites" not in log
+                assert "Tests:" in log
                 assert "tsc" in trace.actions[0].action
             else:
                 assert "Test Suites" in log
@@ -203,8 +216,8 @@ class TestSampleGeneration:
                 assert log.index("short test summary info") < log.index("1 failed, 9 passed")
             elif trace.language == "typescript":
                 if "error TS" in log:
-                    assert log.index("error TS") > 0
-                    assert "Test Suites" not in log
+                    assert log.index("PASS ") < log.index("Tests:")
+                    assert log.index("Tests:") < log.index("error TS")
                 else:
                     assert log.index("FAIL ") < log.index("PASS ")
                     assert log.index("PASS ") < log.index("Test Suites:")
@@ -225,7 +238,9 @@ class TestSampleGeneration:
         for trace in generate_sample_traces(9):
             log = trace.tool_outputs[0].text
             if trace.language == "python":
-                collected = int(re.search(r"collected (\d+) items", log).group(1))
+                collected_match = re.search(r"collected (\d+) items", log)
+                assert collected_match is not None
+                collected = int(collected_match.group(1))
                 passed = len(re.findall(r" PASSED\s+\[\s*\d+%\]$", log, re.MULTILINE))
                 failed = len(re.findall(r" FAILED\s+\[\s*\d+%\]$", log, re.MULTILINE))
                 summary = re.search(r"(\d+) failed, (\d+) passed in", log)
@@ -233,16 +248,18 @@ class TestSampleGeneration:
                 assert (passed, failed) == (int(summary.group(2)), int(summary.group(1)))
                 assert passed + failed == collected
             elif trace.language == "typescript" and "Test Suites:" in log:
-                suites = re.search(r"Test Suites:\s+(\d+) failed, (\d+) passed, (\d+) total", log)
-                tests = re.search(r"Tests:\s+(\d+) failed, (\d+) passed, (\d+) total", log)
-                assert suites is not None and tests is not None
-                assert len(re.findall(r"^FAIL ", log, re.MULTILINE)) == int(suites.group(1))
-                assert len(re.findall(r"^PASS ", log, re.MULTILINE)) == int(suites.group(2))
-                assert len(re.findall(r"✕ ", log)) == int(tests.group(1))
-                assert len(re.findall(r"✓ ", log)) == int(tests.group(2))
-                assert int(tests.group(1)) + int(tests.group(2)) == int(tests.group(3))
+                suites = _jest_counts("Test Suites", log)
+                tests = _jest_counts("Tests", log)
+                assert len(re.findall(r"^FAIL ", log, re.MULTILINE)) == suites[0]
+                assert len(re.findall(r"^PASS ", log, re.MULTILINE)) == suites[1]
+                assert suites[0] + suites[1] == suites[2]
+                assert len(re.findall(r"✕ ", log)) == tests[0]
+                assert len(re.findall(r"✓ ", log)) == tests[1]
+                assert tests[0] + tests[1] == tests[2]
             elif trace.language == "rust" and "test result:" in log:
-                running = int(re.search(r"running (\d+) tests", log).group(1))
+                running_match = re.search(r"running (\d+) tests", log)
+                assert running_match is not None
+                running = int(running_match.group(1))
                 passed = len(re.findall(r"^test .+ \.\.\. ok$", log, re.MULTILINE))
                 failed = len(re.findall(r"^test .+ \.\.\. FAILED$", log, re.MULTILINE))
                 summary = re.search(r"test result: FAILED\. (\d+) passed; (\d+) failed", log)
@@ -307,6 +324,20 @@ class TestExtractionAndTraining:
                 noise_counts[trace.language] += 1
                 assert label == 0.0, (trace.task_id, span.text[:80])
         assert all(count > 0 for count in noise_counts.values()), noise_counts
+
+    def test_every_task_has_a_negative_test_log_span(self) -> None:
+        for trace in generate_sample_traces(9):
+            spans = chunk_test_log(trace.tool_outputs[0].text, id_prefix="t")
+            files, symbols = parse_git_diff_targets(trace.git_diff)
+            negatives = []
+            for span in spans:
+                text = span.text.lower()
+                target = any(path.lower() in text for path in files) or any(
+                    re.search(rf"\b{re.escape(symbol)}\b", span.text) for symbol in symbols
+                )
+                if not span.protected and not target:
+                    negatives.append(span)
+            assert negatives, trace.task_id
 
     def test_positive_spans_do_not_include_unrelated_files(self) -> None:
         unrelated = {
