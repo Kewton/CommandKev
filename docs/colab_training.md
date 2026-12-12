@@ -1,5 +1,10 @@
 # Google Colab 学習ガイド & Apple Silicon (MLX) 重み持ち帰り手順
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Kewton/CommandKev/blob/main/notebooks/colab_quickstart.ipynb)
+
+> [!TIP]
+> **まず 1 クリックで試す:** [`notebooks/colab_quickstart.ipynb`](../notebooks/colab_quickstart.ipynb) は Part 1（公式プリセットの体感）→ Part 2（学習・較正・評価）→ Part 3（重みの確認とダウンロード）を Colab フォームだけで完走します。このページは、各手順の設定値・Drive の使い方・トラブル時の詳細を確認するためのリファレンスです。
+
 Google Colab の NVIDIA GPU ランタイム（無料枠 **T4** および **L4 / A100**）上で CommandKev の学習パイプライン（`kev extract` → `kev train` → `kev calibrate` → `kev eval`）を実行し、較正済みの重み（`.safetensors` + `<stem>.head_meta.json`）を**変換なし**でローカルの Apple Silicon（MLX）へ持ち帰るための手順書です。
 
 あわせて、Google 公式 [`colab-mcp`](https://github.com/googlecolab/colab-mcp) を用いてローカル AI エージェントから Colab 上の実験・学習を半自動実行する手順と注意点もまとめます。
