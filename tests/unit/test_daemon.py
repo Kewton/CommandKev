@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import http.client
 import json
 import os
 import stat
 import subprocess
+import threading
+import urllib.request
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -132,6 +139,71 @@ def _write_hook(state_dir: Path, status: str, failures: int) -> None:
     (state_dir / "hook_last_status.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
+@contextlib.contextmanager
+def _json_server(payload: dict[str, Any]) -> Iterator[SimpleNamespace]:
+    paths: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server naming
+            paths.append(self.path)
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - base signature
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield SimpleNamespace(port=int(server.server_address[1]), paths=paths)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def _recording_proxy() -> Iterator[SimpleNamespace]:
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server naming
+            hits.append(self.path)
+            self.send_error(502)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - base signature
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield SimpleNamespace(port=int(server.server_address[1]), hits=hits)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _point_proxies_at(monkeypatch: pytest.MonkeyPatch, proxy_url: str) -> None:
+    for variable in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ):
+        monkeypatch.setenv(variable, proxy_url)
+    for variable in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(variable, raising=False)
+
+
 # ---------------------------------------------------------------------------
 # Paths, probes, state files
 # ---------------------------------------------------------------------------
@@ -158,6 +230,80 @@ def test_probe_health_uses_normalized_host(monkeypatch: pytest.MonkeyPatch) -> N
 def test_probe_health_rejects_non_commandkev_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(daemon, "_http_get_json", lambda url: {"hello": "world"})
     assert daemon.probe_health("127.0.0.1", 8081) is None
+
+
+def test_http_get_json_builds_a_proxy_bypassing_opener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeOpener:
+        def open(self, url: str, timeout: float | None = None) -> Any:
+            captured["url"] = url
+            captured["timeout"] = timeout
+            raise OSError("stop")
+
+    def fake_build_opener(*handlers: Any) -> FakeOpener:
+        captured["handlers"] = handlers
+        return FakeOpener()
+
+    monkeypatch.setattr(daemon.urllib.request, "build_opener", fake_build_opener)
+
+    assert daemon._http_get_json("http://127.0.0.1:8081/v1/kev/health") is None
+    assert captured["url"] == "http://127.0.0.1:8081/v1/kev/health"
+    assert captured["timeout"] == daemon.PROBE_TIMEOUT
+    handlers = captured["handlers"]
+    assert len(handlers) == 1
+    assert isinstance(handlers[0], urllib.request.ProxyHandler)
+    assert handlers[0].proxies == {}
+
+
+def test_http_get_json_returns_none_on_http_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeOpener:
+        def open(self, url: str, timeout: float | None = None) -> Any:
+            raise http.client.HTTPException("bad status line")
+
+    monkeypatch.setattr(daemon.urllib.request, "build_opener", lambda *handlers: FakeOpener())
+
+    assert daemon._http_get_json("http://127.0.0.1:8081/v1/kev/health") is None
+
+
+def test_probes_ignore_http_proxy_for_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = _health()
+    with _json_server(payload) as target, _recording_proxy() as proxy:
+        _point_proxies_at(monkeypatch, f"http://127.0.0.1:{proxy.port}")
+
+        assert daemon.probe_health("127.0.0.1", target.port) == payload
+        assert daemon.probe_metrics("127.0.0.1", target.port) == payload
+
+    assert target.paths == ["/v1/kev/health", "/v1/kev/metrics"]
+    assert proxy.hits == []
+
+
+@pytest.mark.parametrize(("command", "expected_exit"), [("up", 0), ("status", 0), ("down", 1)])
+def test_json_and_result_json_match_with_http_proxy(
+    command: str,
+    expected_exit: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from commandkev import cli
+
+    with _json_server(_health()) as target, _recording_proxy() as proxy:
+        _point_proxies_at(monkeypatch, f"http://127.0.0.1:{proxy.port}")
+        result_path = tmp_path / f"{command}.json"
+
+        exit_code = cli.main(
+            [command, "--port", str(target.port), "--json", "--result-json", str(result_path)]
+        )
+        printed = json.loads(capsys.readouterr().out)
+
+    assert exit_code == expected_exit
+    assert printed == json.loads(result_path.read_text(encoding="utf-8"))
+    assert proxy.hits == []
 
 
 def test_write_state_is_owner_only_and_round_trips() -> None:
