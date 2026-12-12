@@ -185,11 +185,13 @@ def test_rendered_logs_are_html_escaped_before_display() -> None:
     assert 'html.escape(result["selected_text"])' in helpers
 
 
-def test_part1_custom_uses_a_pasted_variable_and_a_placeholder() -> None:
+def test_part1_custom_uses_a_raw_pasted_variable_and_a_placeholder() -> None:
     source = _cell_source(_cell_by_tag(NOTEBOOK_PATH, "part1_custom"))
     assert "CUSTOM_LOG" in source
     assert "<<<PASTE YOUR TOOL OUTPUT HERE>>>" in source
     assert "CUSTOM_LOG_PLACEHOLDER" in source
+    assert 'CUSTOM_LOG = r"""' in source
+    assert "paste it in two parts" in source
 
 
 def test_colab_links_point_to_the_existing_notebook() -> None:
