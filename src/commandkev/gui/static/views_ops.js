@@ -74,14 +74,23 @@ export const HomeView = {
     this.render(ctx);
     try {
       if (!preset.downloaded) {
+        let pullJobId = null;
         const active = ctx.activeJobs().find(
           (j) => isPullJob(j) && j.target?.preset === preset.name,
         );
-        if (!active) {
+        if (active) {
+          pullJobId = active.id;
+        } else {
           try {
-            await api("POST", `/official-presets/${encodeURIComponent(preset.name)}/pull`);
+            const job = await api("POST", `/official-presets/${encodeURIComponent(preset.name)}/pull`);
+            pullJobId = job?.id ?? null;
           } catch (e) {
             if (e.status !== 409) throw e;
+            const jobs = await api("GET", "/jobs");
+            const running = jobs.find(
+              (j) => isPullJob(j) && j.target?.preset === preset.name,
+            );
+            pullJobId = running?.id ?? null;
           }
         }
         let ok = false;
@@ -92,15 +101,21 @@ export const HomeView = {
           const list = await api("GET", "/official-presets");
           const current = list.find((p) => p.model_id === preset.model_id || p.name === preset.name);
           if (current && current.downloaded) { ok = true; break; }
-          if (i > 2) {
-            const jobs = await api("GET", "/jobs");
-            const failed = jobs.find(
-              (j) => j.target?.preset === preset.name && (j.state === "failed" || j.state === "cancelled"),
-            );
-            if (failed) { failure = failed.error || failed.state; break; }
-            const running = jobs.some((j) => isPullJob(j) && j.target?.preset === preset.name);
-            if (!running) break;
+          if (!pullJobId) {
+            if (i > 4) break;
+            continue;
           }
+          const jobs = await api("GET", "/jobs");
+          const job = jobs.find((j) => j.id === pullJobId);
+          if (!job) {
+            if (i > 4) break;
+            continue;
+          }
+          if (job.state === "failed" || job.state === "cancelled") {
+            failure = job.error || job.state;
+            break;
+          }
+          if (job.state === "succeeded" && i > 4) break;
         }
         if (!ok) throw new Error(failure || preset.name);
         if (!this.root) return;
@@ -108,7 +123,7 @@ export const HomeView = {
         this.render(ctx);
       }
       const switched = await ctx.switchServing(preset.model_id, { confirm: false });
-      if (!switched) throw new Error(preset.name);
+      if (!switched) return;
     } catch (e) {
       toast(t("モデルの有効化に失敗しました: {msg}", { msg: e.message }), "err");
     } finally {
@@ -400,6 +415,12 @@ export const PlaygroundView = {
     };
   },
 
+  syncBusyControls() {
+    const busy = this.running || this.replaying;
+    if (this.runButton) this.runButton.disabled = busy;
+    for (const btn of (this.chipButtons || new Map()).values()) btn.disabled = busy;
+  },
+
   renderPost(ctx, tabs) {
     const sc = scenario(this.scenarioKey);
     this.chipButtons = new Map();
@@ -408,7 +429,12 @@ export const PlaygroundView = {
         const btn = h("button", {
           type: "button",
           class: `chip ${this.scenarioKey === s.key ? "active" : ""}`,
-          onclick: () => { this.applyScenario(s.key); this.runCompression(ctx); },
+          disabled: this.running || this.replaying,
+          onclick: () => {
+            if (this.running || this.replaying) return;
+            this.applyScenario(s.key);
+            this.runCompression(ctx);
+          },
         }, scenarioLabel(s.key));
         this.chipButtons.set(s.key, btn);
         return btn;
@@ -424,7 +450,11 @@ export const PlaygroundView = {
     this.sessionInput = h("input", { name: "session_id", value: this.sessionId });
     this.updateSession = h("input", { name: "update_session", type: "checkbox" });
     this.textArea = h("textarea", { name: "raw_text", rows: 10 }, sc.raw_text);
-    this.runButton = h("button", { class: "primary", type: "button", onclick: () => this.runCompression(ctx) }, t("圧縮を実行"));
+    this.runButton = h("button", {
+      class: "primary",
+      type: "button",
+      onclick: () => { if (!this.running && !this.replaying) this.runCompression(ctx); },
+    }, t("圧縮を実行"));
     this.resultBox = h("div", { class: "playground-result" });
     this.statusBox = h("span", { class: "note" });
 
@@ -452,6 +482,7 @@ export const PlaygroundView = {
       this.resultBox,
     );
     this.renderResult(ctx);
+    this.syncBusyControls();
     return panelNode;
   },
 
@@ -585,7 +616,7 @@ export const PlaygroundView = {
     if (payload.session_id === undefined) delete payload.session_id;
     this.running = true;
     this.error = null;
-    if (this.runButton) this.runButton.disabled = true;
+    this.syncBusyControls();
     if (this.statusBox) this.statusBox.textContent = t("実行中…");
     try {
       const { data, rtt } = await kev("POST", "/v1/kev/score_spans", payload);
@@ -594,7 +625,7 @@ export const PlaygroundView = {
       this.error = t("出力の圧縮に失敗しました: {msg}", { msg: e.message });
     } finally {
       this.running = false;
-      if (this.runButton) this.runButton.disabled = false;
+      this.syncBusyControls();
       if (this.statusBox) this.statusBox.textContent = "";
       this.renderResult(ctx);
     }
@@ -603,6 +634,7 @@ export const PlaygroundView = {
   async replayNudge(ctx) {
     if (this.running || this.replaying) return;
     this.replaying = true;
+    this.syncBusyControls();
     try {
       this.applyScenario("nudge");
       await this.resetSession(ctx, { silent: true });
@@ -614,6 +646,7 @@ export const PlaygroundView = {
       }
     } finally {
       this.replaying = false;
+      this.syncBusyControls();
       if (this.root) this.renderResult(ctx);
     }
   },
@@ -1001,6 +1034,7 @@ export const ModelsView = {
   drawerBusy: false,
   drawerLoading: false,
   drawerLoadToken: 0,
+  drawerStateKey: null,
   pendingDrawerRefresh: false,
   switchTarget: null,
   switchStarted: null,
@@ -1020,6 +1054,7 @@ export const ModelsView = {
     this.drawerBusy = false;
     this.drawerLoading = false;
     this.drawerLoadToken += 1;
+    this.drawerStateKey = null;
     this.pendingDrawerRefresh = false;
     this.busySwitch = false;
     this.switchTarget = null;
@@ -1044,12 +1079,18 @@ export const ModelsView = {
         this.openDrawerId = null;
         this.openRow = null;
         this.drawerBusy = false;
+        this.drawerStateKey = null;
       } else {
+        const row = unifiedRows(ctx.store).find((r) => r.id === this.openDrawerId);
         const busy = ctx.activeJobs().some((j) => j.target?.model === this.openDrawerId);
-        if (this.pendingDrawerRefresh || busy !== this.drawerBusy) {
+        const pulling = row
+          ? Boolean(pullJobFor(ctx, row)) || this.busyPulling.has(row.id)
+          : false;
+        const stateKey = `${busy}|${pulling}|${row?.downloaded}`;
+        if (this.pendingDrawerRefresh || stateKey !== this.drawerStateKey) {
           this.pendingDrawerRefresh = false;
+          this.drawerStateKey = stateKey;
           this.drawerBusy = busy;
-          const row = unifiedRows(ctx.store).find((r) => r.id === this.openDrawerId);
           if (row) this.openDrawer(ctx, row);
         }
       }
@@ -1245,6 +1286,7 @@ export const ModelsView = {
     const busy = ctx.activeJobs().some((j) => j.target?.model === row.id);
     const pulling = Boolean(pullJobFor(ctx, row)) || this.busyPulling.has(row.id);
     this.drawerBusy = busy;
+    this.drawerStateKey = `${busy}|${pulling}|${row.downloaded}`;
     const meta = model?.head_meta || {};
     const heads = meta.heads || {};
     const body = [];
@@ -1264,7 +1306,8 @@ export const ModelsView = {
     ));
 
     if (row.kind === "official" && !row.downloaded) {
-      body.push(h("p", { class: "warnbox" }, t("未取得のモデルです。Pull すると詳細な評価指標と学習曲線が表示されます。")));
+      body.push(h("p", { class: pulling ? "note" : "warnbox" },
+        pulling ? t("Pull 中…") : t("未取得のモデルです。Pull すると詳細な評価指標と学習曲線が表示されます。")));
     } else if (model) {
       if (model.manifest?.error) body.push(h("p", { class: "warnbox" }, model.manifest.error));
       body.push(h("h3", {}, t("ヘッド（温度・推奨閾値）")));
@@ -1337,6 +1380,7 @@ export const ModelsView = {
           this.openDrawerId = null;
           this.openRow = null;
           this.drawerBusy = false;
+          this.drawerStateKey = null;
         }
       },
     });

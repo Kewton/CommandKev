@@ -168,7 +168,7 @@ export const DataView = {
         val_ratio: Number(f.get("val_ratio")), group_key: f.get("group_key"),
         exclude_task_ids: this.excludeList(f.get("exclude")),
       }), t("合成データの生成を開始しました"));
-      if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+      if (job) { this.createVisible = false; if (this.createPanel) this.createPanel.hidden = true; await ctx.refresh(); }
     });
   },
 
@@ -181,7 +181,7 @@ export const DataView = {
       const job = await guarded(() => api("POST", `/datasets/${encodeURIComponent(f.get("name"))}/traces?${q}`, file, {
         headers: { "content-type": "application/x-ndjson" },
       }), t("アップロードしました。抽出ジョブを開始します"));
-      if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+      if (job) { this.createVisible = false; if (this.createPanel) this.createPanel.hidden = true; await ctx.refresh(); }
     });
   },
 
@@ -194,7 +194,7 @@ export const DataView = {
         unresolved: Number(f.get("unresolved")), seed: Number(f.get("seed")),
         holdout_repos: this.excludeList(f.get("holdout")), exclude_task_ids: this.excludeList(f.get("exclude")),
       }), t("コーパス構築を開始しました"));
-      if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+      if (job) { this.createVisible = false; if (this.createPanel) this.createPanel.hidden = true; await ctx.refresh(); }
     });
   },
 
@@ -253,6 +253,7 @@ export const TrainView = {
   watching: null,
 
   mount(root, params, ctx) {
+    this.root = root;
     this.initialDataset = params.get("dataset");
     this.presetShown = false;
     this.dsSel = h("select", { name: "dataset", required: true });
@@ -322,9 +323,14 @@ export const TrainView = {
   },
 
   fillOptions() {
-    const curDs = this.dsSel.value || this.initialDataset;
-    replace(this.dsSel, (this.storeDatasets || []).filter((d) => d.status === "ready" && d.splits.length)
-      .map((d) => h("option", { value: d.name, selected: d.name === curDs }, d.name)));
+    const datasets = (this.storeDatasets || []).filter((d) => d.status === "ready" && d.splits.length);
+    const wanted = this.initialDataset;
+    let curDs = this.dsSel.value || wanted;
+    if (wanted && datasets.some((d) => d.name === wanted)) {
+      curDs = wanted;
+      this.initialDataset = null;
+    }
+    replace(this.dsSel, datasets.map((d) => h("option", { value: d.name, selected: d.name === curDs }, d.name)));
     this.fillSplits();
     const trainPresets = (this.storePresets || []).filter((p) => p.kind === "train");
     const curPreset = this.presetSel.value
@@ -422,12 +428,22 @@ export const TrainView = {
 // Jobs
 // ---------------------------------------------------------------------------
 
+function jobStepRows(job) {
+  return (job.steps || []).map((s) => h("tr", {},
+    h("td", {}, s.name),
+    h("td", {}, badge(s.state)),
+    h("td", {}, h("code", {}, `kev ${(s.argv || []).join(" ")}`))));
+}
+
 export const JobsView = {
   pendingId: null,
   openFor: null,
   stream: "stdout",
   drawerKey: null,
   drawerToken: 0,
+  logToken: 0,
+  logEl: null,
+  stepsBody: null,
 
   mount(root, params, ctx) {
     this.root = root;
@@ -449,7 +465,10 @@ export const JobsView = {
     this.pendingId = null;
     this.openFor = null;
     this.drawerKey = null;
+    this.logEl = null;
+    this.stepsBody = null;
     this.drawerToken += 1;
+    this.logToken += 1;
   },
 
   refresh(ctx) {
@@ -481,6 +500,7 @@ export const JobsView = {
       if (jobs.some((j) => j.id === id)) {
         this.pendingId = null;
         this.openDrawer(ctx, id, this.stream);
+        return;
       }
     }
 
@@ -490,14 +510,42 @@ export const JobsView = {
       if (!job || !drawerRoot || !drawerRoot.firstChild) {
         this.openFor = null;
         this.drawerKey = null;
+        this.logEl = null;
+        this.stepsBody = null;
       } else {
         const active = job.state === "running" || job.state === "queued";
         const key = `${job.id}|${job.state}|${this.stream}`;
-        if (active || key !== this.drawerKey) {
+        if (key !== this.drawerKey) {
           this.openDrawer(ctx, job.id, this.stream);
+        } else if (active) {
+          this.updateSteps(job);
+          this.updateLog(ctx, job.id, this.stream);
         }
       }
     }
+  },
+
+  updateSteps(job) {
+    if (!this.stepsBody || !this.stepsBody.isConnected) return;
+    replace(this.stepsBody, ...jobStepRows(job));
+  },
+
+  async updateLog(ctx, id, stream) {
+    if (!this.root || this.openFor !== id || !this.logEl || !this.logEl.isConnected) return;
+    const token = this.logToken + 1;
+    this.logToken = token;
+    const text = await api("GET", `/jobs/${encodeURIComponent(id)}/log?stream=${stream}&tail=200000`, undefined, { raw: true }).catch((e) => e.message);
+    if (!this.root || token !== this.logToken || this.openFor !== id || !this.logEl || !this.logEl.isConnected) {
+      return;
+    }
+    const el = this.logEl;
+    const next = text || t("(空)");
+    if (el.textContent === next) return;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+    const prevTop = el.scrollTop;
+    el.textContent = next;
+    if (atBottom) el.scrollTop = el.scrollHeight;
+    else el.scrollTop = prevTop;
   },
 
   async openDrawer(ctx, id, stream = "stdout") {
@@ -508,8 +556,13 @@ export const JobsView = {
     this.stream = stream;
     this.drawerKey = `${job.id}|${job.state}|${stream}`;
     this.drawerToken += 1;
+    this.logToken += 1;
     const token = this.drawerToken;
+    const logToken = this.logToken;
     const logEl = h("pre", { class: "log" }, t("読み込み中…"));
+    const stepsBody = h("tbody", {}, jobStepRows(job));
+    this.logEl = logEl;
+    this.stepsBody = stepsBody;
     const tabs = h("div", { class: "tabs" }, ["stdout", "stderr"].map((s) =>
       h("button", {
         type: "button",
@@ -524,8 +577,7 @@ export const JobsView = {
       }),
       job.error ? h("p", { class: "warnbox" }, job.error) : null,
       h("h3", {}, t("ステップ")),
-      h("table", {}, h("tbody", {}, (job.steps || []).map((s) => h("tr", {},
-        h("td", {}, s.name), h("td", {}, badge(s.state)), h("td", {}, h("code", {}, `kev ${(s.argv || []).join(" ")}`)))))),
+      h("table", {}, stepsBody),
       h("h3", {}, t("ログ（末尾）")),
       tabs,
       logEl,
@@ -545,11 +597,13 @@ export const JobsView = {
         if (this.openFor === id) {
           this.openFor = null;
           this.drawerKey = null;
+          this.logEl = null;
+          this.stepsBody = null;
         }
       },
     });
     const text = await api("GET", `/jobs/${encodeURIComponent(job.id)}/log?stream=${stream}&tail=200000`, undefined, { raw: true }).catch((e) => e.message);
-    if (!this.root || token !== this.drawerToken || this.openFor !== id) return;
+    if (!this.root || token !== this.drawerToken || logToken !== this.logToken || this.openFor !== id || !logEl.isConnected) return;
     logEl.textContent = text || t("(空)");
     logEl.scrollTop = logEl.scrollHeight;
   },

@@ -31,7 +31,7 @@ const store = {
 
 let current = null;
 let routeName = "home";
-let refreshing = false;
+let refreshPromise = null;
 let refreshQueued = false;
 let metricsBusy = false;
 
@@ -200,26 +200,32 @@ function renderChrome() {
   renderTopbar();
 }
 
-async function refresh() {
-  if (refreshing) {
+function refresh() {
+  if (refreshPromise) {
     refreshQueued = true;
-    return;
+    return refreshPromise;
   }
-  refreshing = true;
-  try {
-    await loadAll();
-    await loadMetrics();
-    renderChrome();
-    if (current?.refresh) await current.refresh(ctx);
-  } catch (e) {
-    toast(t("更新に失敗しました: {msg}", { msg: e.message }), "err");
-  } finally {
-    refreshing = false;
-    if (refreshQueued) {
-      refreshQueued = false;
-      refresh();
+  refreshPromise = (async () => {
+    try {
+      let again = true;
+      while (again) {
+        again = false;
+        refreshQueued = false;
+        try {
+          await loadAll();
+          await loadMetrics();
+          renderChrome();
+          if (current?.refresh) await current.refresh(ctx);
+        } catch (e) {
+          toast(t("更新に失敗しました: {msg}", { msg: e.message }), "err");
+        }
+        if (refreshQueued) again = true;
+      }
+    } finally {
+      refreshPromise = null;
     }
-  }
+  })();
+  return refreshPromise;
 }
 
 async function route() {
