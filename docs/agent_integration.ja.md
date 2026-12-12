@@ -246,7 +246,7 @@ kev init claude-code --uninstall   # CommandKev のエントリと kev_hook.py �
 
 - 既存の `settings*.json` は保持したままマージし、再実行しても重複しません。`--uninstall` は CommandKev の設定エントリとインストール済みの `kev_hook.py` だけを削除し、他の設定・フックは保持します。
 - `--dry-run` で差分だけを確認、`--backup` で書き込み前にバックアップできます。
-- 既定は Post-Tool（`PostToolUse` / `PostToolUseFailure`）のみで、Guard v2 の 1 行 Soft Nudge を `additionalContext` として渡します。ツール出力そのものは圧縮しません（圧縮は `/score_spans`、Route B）。
+- 既定は Post-Tool（`PostToolUse` / `PostToolUseFailure`）のみで、Guard v2 の 1 行 Soft Nudge を `additionalContext` として渡します。ツール出力そのものは圧縮しません（圧縮は `/score_spans`、自作エージェントへの組み込み）。
 - 実行前の `/guard` も試す場合は `--pre-guard`（Experimental）を付けます。`shadow` モードのサーバーはブロックしません。
 - フックの対象は macOS / Linux（POSIX）のみです。Windows はサポートされません。
 

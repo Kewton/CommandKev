@@ -246,7 +246,7 @@ kev init claude-code --uninstall   # remove CommandKev entries and kev_hook.py
 
 - Existing `settings*.json` files are merged without dropping unrelated keys or hooks; re-running updates in place. `--uninstall` removes only CommandKev's settings entries and the installed `kev_hook.py`; other settings and hooks are preserved.
 - `--dry-run` shows the diff without writing; `--backup` backs up the settings file first.
-- By default only the Post-Tool hooks (`PostToolUse` / `PostToolUseFailure`) are installed; they pass Guard v2's one-line Soft Nudge as `additionalContext`. Tool output itself is not compressed (compression is `/score_spans`, Route B).
+- By default only the Post-Tool hooks (`PostToolUse` / `PostToolUseFailure`) are installed; they pass Guard v2's one-line Soft Nudge as `additionalContext`. Tool output itself is not compressed (compression is `/score_spans`, for your own agent integration).
 - Add `--pre-guard` (Experimental) to also call pre-tool `/guard`. A `shadow` server never blocks.
 - The hook targets macOS / Linux (POSIX) only; Windows is not supported.
 

@@ -12,30 +12,62 @@ CommandKev does not decode a single text token. Using a bottom-up **PHOTON-inspi
 
 ---
 
-## Pick your route (30 seconds)
+## Quickstart
 
-Every route uses the same `kev` CLI and the default port `8081`.
+Install, download the default model, try it in the local GUI, then integrate it into your agent. Follow the four steps in order; each one ends with a way to confirm it worked. Requires Python 3.11+.
 
-### Route A — Use it in Claude Code now (3 commands)
+### 1. Install
 
 ```bash
-# Install (Apple Silicon MLX; Linux/CUDA/CPU: 'commandkev[torch,server]')
+# Apple Silicon (MLX)
 uv tool install 'commandkev[mlx,server]'
 
-# Start the server, connect Claude Code, and verify
-kev up --preset qwen3-0.6b
-kev init claude-code
-kev status
+# Linux / Windows (NVIDIA CUDA or CPU): PyTorch + transformers
+uv tool install 'commandkev[torch,server]'
 ```
 
-- Route A runs in the default `--mode active`, so Post-Tool Guard v2 Soft Nudges are visible immediately. Tool output compression is for custom agent integrations (Route B).
-- The first run downloads the base model (~1.2 GB) plus the small verified head weights; give it a minute.
-- Before embedding CommandKev in a production agent, start with `--mode shadow` (log only) and review the output first.
-- `kev up` runs the server in the background; stop it with `kev down`. `kev doctor` checks the environment.
+`server` brings the FastAPI / uvicorn server and `mlx` or `torch` brings the inference backend. Extra names match [`pyproject.toml`](https://github.com/Kewton/CommandKev/blob/main/pyproject.toml).
 
-### Route B — Embed it in your own AI agent
+Check the environment with:
 
-PyPI installs do not include `examples/`, so start with the client:
+```bash
+kev doctor
+```
+
+`kev doctor` checks Python, the inference backend, the `server` extra, presets, the local port and the Claude Code hook. Add `--online` to also probe GitHub Releases and Hugging Face.
+
+### 2. Download the default model
+
+```bash
+kev pull qwen3-0.6b
+```
+
+This downloads the official `qwen3-0.6b` head weights (about 896 KB) from [GitHub Releases](https://github.com/Kewton/CommandKev/releases/tag/v0.1.2) into `~/.cache/commandkev/presets/` and verifies their SHA-256. The base backbone (about 1.2 GB) is fetched from its upstream source on first use, not by `kev pull`.
+
+The JSON printed by `kev pull` lists the cached preset paths together with `weights_sha256` and `meta_sha256`; `kev pull --list` shows every official preset and `kev pull --all` fetches them all. See [`docs/presets_v0.1.md`](https://github.com/Kewton/CommandKev/blob/main/docs/presets_v0.1.md) for the preset catalogue.
+
+### 3. Try it in the local GUI
+
+```bash
+kev gui --model preset:qwen3-0.6b
+```
+
+Open http://127.0.0.1:8081/ui/. The GUI opens on **Home**, which shows serving status, live `/v1/kev/metrics` KPIs and a short quickstart. Use **Playground** to run Score Spans on the bundled sample logs and see the Before / After compression and Guard v2 Soft Nudges, and **Models** to switch models or inspect presets. **Integrate** has copyable Claude Code / Python / curl snippets, and the Lab screens (**Datasets**, **Train**, **Jobs**) cover training.
+
+- The first run downloads the base model (about 1.2 GB); the Home banner shows a switch in progress until the model is serving.
+- To open the GUI first and enable the model from Home instead, run `kev gui` and press **Enable qwen3-0.6b (Recommended)**.
+- To keep it in the background, use `kev up --gui --model preset:qwen3-0.6b`; `kev status` prints the GUI URL and workspace, and `kev down` stops it.
+
+Confirm it worked: Home shows a green serving dot and the model name, Playground returns a compressed result with token counts, and `curl -s http://127.0.0.1:8081/v1/kev/health` returns the serving model.
+
+### 4. Integrate it into your agent
+
+Your own agent is the main path: call `/v1/kev/*` over HTTP, or use the bundled Python client (`commandkev.client`, standard-library HTTP plus `pydantic`, Fail-Open by default). The GUI and `kev up` serve the same API, so you can connect while the GUI is running. If you stopped the GUI, start the API in the background first (the same port cannot serve both `kev gui` and `kev up`, so stop one before starting the other):
+
+```bash
+kev up --preset qwen3-0.6b
+kev status
+```
 
 ```python
 from commandkev.client import KevClient, append_nudge, selected_text
@@ -52,28 +84,17 @@ res = kev.score_spans(
 observation = append_nudge(selected_text(res), res.advisory)   # compressed output + at most one nudge line
 ```
 
-- Full guide (modes, thresholds, Fail-Open contract): [English](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.ja.md)
-- Repository-bundled sample loop: [`examples/agent_loop.py`](https://github.com/Kewton/CommandKev/blob/main/examples/agent_loop.py)
-- Move from `--mode shadow` to `active` after review: [Shadow Mode → active](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md#6-operations)
+Confirm it worked: `curl -s http://127.0.0.1:8081/v1/kev/health` answers and `kev status` shows the serving mode, request counts and compression from `/v1/kev/metrics`.
 
-### Route C — Explore data, training and inference in the local GUI
+Full guide (modes, thresholds, Fail-Open contract, the sample loop): [English](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.ja.md).
 
-```bash
-uv tool install 'commandkev[mlx,server]'   # Linux/CUDA/CPU: 'commandkev[torch,server]'
-kev gui
-```
+**Quick try in Claude Code (Nudge only).** `kev init claude-code` installs Post-Tool hooks that pass Guard v2's one-line Soft Nudge to Claude as `additionalContext`. It does **not** compress tool output; compression is the custom-agent path above. Remove the hook with `kev init claude-code --uninstall`. The hook targets macOS / Linux (POSIX) only.
 
-Open http://127.0.0.1:8081/ui/. The **Models** tab can pull official presets with one click (no `kev pull` needed). Training config presets (YAML) use `./configs` when present, fall back to the package-bundled presets otherwise, and can be pointed at another directory with `--configs-dir`.
+### Before you expose it
 
-Run the same GUI in the background with `kev up --gui` (`--workspace`, `--model`, `--presets-dir`, `--configs-dir`, `--allow-host`, `--max-upload-mb` are accepted). `kev status` shows its URL and workspace, and `kev down` stops it (`serve` and `gui` cannot share a port):
-
-```bash
-kev up --gui --model preset:qwen3-0.6b
-kev status
-kev down
-```
-
-- Step-by-step tutorial: [English](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.ja.md)
+- **Local by default.** `/v1/kev/*` has no authentication. The GUI and server bind to `127.0.0.1`; do not expose them publicly.
+- **Certificate errors.** python.org's Python on macOS does not use the macOS certificate store, so `kev pull` or `kev doctor --online` can fail with `CERTIFICATE_VERIFY_FAILED`. Run `Install Certificates.command`, or set `SSL_CERT_FILE` to a CA bundle (for example `python -m certifi`). CommandKev also falls back to `certifi`'s bundle.
+- **Port 8081 is already in use.** The default port is `8081`, and `kev gui` and `kev up` cannot share a port. Run `kev down`, or pass `--port` (for example `--port 8090`) to both the server and your client.
 
 ---
 
@@ -86,39 +107,6 @@ kev down
 | **Pre-Tool Action Guard (`GuardHead`)** | **Experimental** | Achieves **F1 0.887** (`FPR 2.35%`) on offline unseen-repo hold-out (`Py/TS/Rust`); serves as an optional pre-tool safety valve alongside Post-Tool Guard v2. |
 | **Cross-Platform Weight Parity (MLX ⇄ PyTorch)** | **Production-ready** | Train on NVIDIA CUDA (PyTorch) or Apple Silicon (MLX) and load the exact same `.safetensors` + `.head_meta.json` directly on the other backend (`atol=1e-4` verified). |
 | **Fail-Open & Concurrency Controls** | **Production-ready** | Strict Fail-Open timeout (`timeout_ms=300` -> `HeuristicBackend`), `max_concurrent_forwards` GPU semaphore, Shadow Mode (`mode: "shadow"`), and LRU + TTL session GC. |
-
----
-
-## Verify the server with curl
-
-Preset head weights (~896 KB) are downloaded and SHA-256 verified from [GitHub Releases (`v0.1.2`)](https://github.com/Kewton/CommandKev/releases/tag/v0.1.2) into `~/.cache/commandkev/presets/`; the backbone is fetched from its upstream source on first use (see [docs/presets_v0.1.md](https://github.com/Kewton/CommandKev/blob/main/docs/presets_v0.1.md)).
-
-```bash
-kev up --preset qwen3-0.6b          # start in the background if it is not running yet
-
-curl -s http://127.0.0.1:8081/v1/kev/health
-
-curl -s http://127.0.0.1:8081/v1/kev/score_spans \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "session_id": "demo-1",
-    "intent": "Fix AssertionError in src/calc.py",
-    "token_budget": 120,
-    "spans": [
-      {"span_id": "s0", "text": "tests/test_ok.py::test_1 PASSED\ntests/test_ok.py::test_2 PASSED", "source_type": "test_log", "protected": false, "token_count": 40},
-      {"span_id": "s1", "text": "Traceback (most recent call last):\n  File \"src/calc.py\", line 42\nAssertionError: expected 0 got None", "source_type": "test_log", "protected": true, "token_count": 35}
-    ]
-  }' | python3 -m json.tool
-
-curl -s http://127.0.0.1:8081/v1/kev/metrics
-```
-
-Official presets can also be downloaded or inspected explicitly:
-
-```bash
-kev pull --list
-kev pull qwen3-0.6b
-```
 
 ---
 
@@ -152,27 +140,6 @@ Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B
    - Backbone weights are never serialized into head artifacts.
 2. **Trainable PHOTON-inspired Low-Rank Bottleneck Adapter** (`adapter.*`): `RMSNorm(D_in)` (optional L2 norm) → training-only `FeatureDropout` → Low-Rank `input_proj` (`D_in -> 64`) → `input_norm` → multi-level `ConcatChunker`/`LinearChunker` + LLaMA-style `TransformerBlock` (real `cos`/`sin` RoPE with optional NTK scaling, GQA, SwiGLU, RMSNorm) → per-level masked mean pooling → learnable level fusion → `output_norm`.
 3. **Dynamically Mountable Multi-Heads + Regularized Calibration** (`heads.<name>.*`): Attach/detach `SpanScorerHead` and `GuardHead` independently with learnable cosine-similarity Residual Prior (`residual_alpha`), L2-regularized Temperature Scaling ($T \in [0.5, 3.0]$), and joint-FPR-bounded `recommended_threshold` saved in `<stem>.head_meta.json`.
-
----
-
-## Installation
-
-Requires Python 3.11+. Extra names match [`pyproject.toml`](https://github.com/Kewton/CommandKev/blob/main/pyproject.toml).
-
-```bash
-# Install as a CLI (Apple Silicon: MLX + FastAPI server)
-uv tool install 'commandkev[mlx,server]'
-
-# Linux / Windows (NVIDIA CUDA or CPU): PyTorch + transformers + FastAPI server
-uv tool install 'commandkev[torch,server]'
-```
-
-For development inside a checkout, sync the extras instead (`torch` already includes `transformers`):
-
-```bash
-uv sync --extra mlx --extra torch --extra server --extra dev   # Apple Silicon
-uv sync --extra torch --extra server --extra dev               # Linux / Windows
-```
 
 ---
 
@@ -210,63 +177,29 @@ uv run kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tas
 
 ## Local GUI (`kev gui`)
 
-A dependency-free browser GUI for managing datasets and models, running training jobs, and trying out inference. It serves the management UI **and** the `/v1/kev/*` API from one process, so the model you select in the GUI is exactly the one the API serves.
-
-Requires the `server` extra (plus `mlx` and/or `torch` for trained models), e.g. `uv sync --extra mlx --extra torch --extra server`.
+A browser GUI for the serving status, trying Score Spans and Guard v2, managing datasets and models, and running training jobs. It serves the management UI (`/ui/`) and the `/v1/kev/*` API from **one process**, so the model you enable in the GUI is exactly the one the API serves. Requires the `server` extra plus `mlx` and/or `torch` for trained models.
 
 ```bash
-uv run kev gui                                   # http://127.0.0.1:8081/ui/
-uv run kev gui --port 8090 --workspace ./workspace --mode shadow
-uv run kev gui --model my-model --backend auto   # serve a workspace model at startup
-uv run kev gui --model preset:qwen3-0.6b          # short preset names work too (auto-pull)
-uv run kev gui --model preset:commandkev-multilang-v0.1/qwen3-0.6b
+kev gui                                   # http://127.0.0.1:8081/ui/
+kev gui --model preset:qwen3-0.6b         # serve the preset at startup (auto-pull)
+kev gui --port 8090 --workspace ./workspace --mode shadow
 ```
 
-<details open>
-<summary><b>Data</b> — create a synthetic dataset and preview span / guard records</summary>
-
-![Data tab](https://raw.githubusercontent.com/Kewton/CommandKev/main/docs/assets/gui-1-data.gif)
-
-</details>
-
-<details>
-<summary><b>Train</b> — train → calibrate → eval as one job, with a live loss curve and metrics</summary>
-
-![Train tab](https://raw.githubusercontent.com/Kewton/CommandKev/main/docs/assets/gui-2-train.gif)
-
-</details>
-
-<details>
-<summary><b>Inference</b> — hot-swap to the Qwen3-0.6B preset on MLX, try Score Spans, copy curl / endpoints</summary>
-
-![Inference tab](https://raw.githubusercontent.com/Kewton/CommandKev/main/docs/assets/gui-3-inference.gif)
-
-</details>
-
-The UI is available in English and Japanese (switch in the top-right corner; the default follows the browser language).
-
-**Step-by-step tutorial** with screenshots: [English](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.ja.md) — data → train → evaluate → import → inference → API, from a fresh clone and an empty workspace.
-
-| Tab | What you can do |
+| Screen | What you can do |
 | :--- | :--- |
-| **Data** | List datasets (flat `kev extract` layout and `kev corpus build` layout with `repo_stratified_task_split` / `unseen_repo_split`), preview records, delete, and create datasets: synthetic traces, uploaded trace JSONL, or the public SWE corpus |
-| **Models** | Workspace models plus read-only presets (`artifacts/presets/`, or the `kev pull` cache): heads, temperatures / recommended thresholds, loss curve, eval / calibration / bench results; run calibrate, eval (`val` or `test` split), bench; switch the serving model; **import weights trained elsewhere** (e.g. Google Colab) with SHA-256 pairing / shape / preset compatibility checks, and assign a training preset to enable local calibrate / eval / bench |
-| **Train** | Pick dataset + split + config preset (`configs/*.yaml`), override `epochs` / `backend` / `learning_rate` / `micro_batch_size` / `seed`, optionally chain calibrate → eval, and watch the loss curve live |
-| **Jobs** | Job queue with per-step status, executed `kev` commands, stdout / stderr tail, and cancel |
-| **Inference** | Hot-swap the serving model (`auto` / `mlx` / `torch`), Score Spans and Guard playgrounds, session events, copyable `curl` examples, and the endpoint list / Swagger UI link |
+| **Home** | Serving status, live `/v1/kev/metrics` KPIs, a short quickstart and the session list |
+| **Playground** | Score Spans Before / After compression and Guard v2 Soft Nudges; the Experimental Pre-Tool `/guard` is separated |
+| **Integrate** | Copyable Claude Code / Python / `curl` snippets that reflect the running URL, plus every endpoint |
+| **Models** | Official presets and workspace models in one list; calibrate / evaluate / bench, switch the serving model, import weights |
+| **Datasets** | Create synthetic, trace or public-SWE datasets; preview records and splits |
+| **Train** | Pick a training template (YAML) and run train → calibrate → evaluate as one job |
+| **Jobs** | Running and finished jobs, executed commands, stdout / stderr, cancel |
 
-How it works:
+Switch language (Japanese / English) and theme (Auto / Light / Dark) at the **bottom of the sidebar**; the first visit follows the browser language and `prefers-color-scheme`.
 
-- **Importing Colab weights**: see [Colab guide §5-3](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md). Upload `model.safetensors` + `model.head_meta.json` (optionally `train_log.jsonl`, `eval.json`, `calibration.json`); files are staged under `models/.staging/` and only moved into `models/<name>/` after validation.
-- **Workspace** (`--workspace`, default `./workspace`, git-ignored): `datasets/<name>/`, `models/<name>/` (weights, `config.yaml` with the applied overrides, `train_log.jsonl`, `eval.json`, `calibration.json`, `bench.json`), `cache/` (Backbone Feature Cache shared across train → calibrate → eval), and `jobs/<id>/` (status, stdout / stderr logs, results). Datasets written by the CLI to `workspace/datasets/<name>` show up automatically.
-- **Jobs** run the regular `kev` CLI as subprocesses in their own process group and collect results via `--result-json`. Training / calibration / evaluation / bench run one at a time to avoid GPU contention; stopping the GUI terminates running jobs.
-- **Model switching** drops the current backend and releases accelerator caches *before* loading the new one (no double residency). While switching, the API keeps answering through the heuristic fallback (`fallback_reason: "switching"`). All sessions are reset because coarse states from another model are not compatible. Re-calibrating the serving model reloads it automatically.
+The GUI has **no authentication** and binds to `127.0.0.1` by default. Uploads and paths are confined to the workspace, and `git replay` (`kev corpus build --replay-repo`) is CLI-only. See [Security notes](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.en.md#11-security-notes) for `--host`, `--allow-host` and CSRF / DNS-rebinding protection.
 
-Security notes:
-
-- The GUI has **no authentication**. It binds to `127.0.0.1` by default; mutating `/ui/api/*` requests are rejected unless the `Host` header is a loopback / bound address (extend with `--allow-host`) and any `Origin` matches it (CSRF / DNS-rebinding guard). Binding to a non-loopback address prints a warning.
-- Uploads and paths are confined to the workspace (plus read-only `configs/` and presets). `corpus build --replay-repo` (git replay with real test execution) is intentionally **CLI-only**.
-- The first run of a preset with a real backbone (e.g. Qwen) downloads the model from its upstream source; progress appears in the job log.
+**Step-by-step tutorial** with screenshots: [English](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/tutorial/gui.ja.md) — data → train → evaluate → import → inference → API, from a fresh install and an empty workspace.
 
 ---
 
@@ -304,6 +237,15 @@ Every `.safetensors` artifact is saved atomically alongside `<stem>.head_meta.js
 ---
 
 ## Development & Verification
+
+For development inside a checkout, sync the extras instead of installing the tool:
+
+```bash
+uv sync --extra mlx --extra torch --extra server --extra dev   # Apple Silicon
+uv sync --extra torch --extra server --extra dev               # Linux / Windows
+```
+
+Then run the gates:
 
 ```bash
 uv run ruff check src tests

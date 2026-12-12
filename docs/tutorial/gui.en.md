@@ -2,7 +2,7 @@
 
 English | [日本語](gui.ja.md)
 
-This tutorial walks through the browser GUI (`kev gui`) end to end: checking the serving status, trying compression, connecting an agent, and training / evaluating custom models. Starting from a fresh clone and an empty workspace, you can reproduce every step as written.
+This tutorial walks through the browser GUI (`kev gui`) end to end: checking the serving status, trying compression, connecting an agent, and training / evaluating custom models. Starting from a fresh install and an empty workspace, you can reproduce every step as written.
 
 - Screenshots were taken with the English UI (the Japanese tutorial uses the Japanese UI).
 - The short clips (GIFs) are shared by both tutorials and were recorded with the English UI.
@@ -42,21 +42,33 @@ Overall flow:
 
 ## 2. Install and start
 
+Install the CLI, check the environment, download the default preset, and open the GUI.
+
+```bash
+# Apple Silicon (MLX)
+uv tool install 'commandkev[mlx,server]'
+
+# Linux / Windows (NVIDIA CUDA or CPU): PyTorch + transformers
+uv tool install 'commandkev[torch,server]'
+
+kev doctor            # Python, inference backend, server extra, presets, local port
+kev pull qwen3-0.6b   # official preset used for inference (SHA-256 verified)
+
+kev gui --model preset:qwen3-0.6b   # open http://127.0.0.1:8081/ui/ in a browser
+```
+
+The first launch downloads the base model (about 1.2 GB) before the preset can serve; `kev pull` downloads the small head weights (about 896 KB) and verifies their SHA-256. The GUI opens on **Home**, and the Playground, Models and Integrate screens are described below.
+
+Presets saved by `kev pull` (`~/.cache/commandkev/presets/`) show up in the model list automatically when `kev gui` starts. To open the GUI first and enable the preset from Home instead, run `kev gui` and press **Enable qwen3-0.6b (Recommended)**. To keep the GUI in the background, use `kev up --gui --model preset:qwen3-0.6b`; `kev status` shows its URL and workspace, and `kev down` stops it.
+
+**Working from a checkout (development):** clone the repository and sync the extras instead of installing the tool.
+
 ```bash
 git clone https://github.com/Kewton/CommandKev.git && cd CommandKev
 uv sync --extra mlx --extra torch --extra server   # not on Apple Silicon: --extra torch --extra server
-
-# Official preset used for inference (qwen3-0.6b); SHA-256 verified
-uv run kev pull qwen3-0.6b
-
-uv run kev gui            # open http://127.0.0.1:8081/ui/ in a browser
 ```
 
-Presets saved by `kev pull` (`~/.cache/commandkev/presets/`) show up in the model list automatically when `kev gui` starts. To start with the preset already loaded for inference (downloaded automatically if missing):
-
-```bash
-uv run kev gui --model preset:qwen3-0.6b
-```
+Then prefix the commands above with `uv run` (`uv run kev doctor`, `uv run kev pull qwen3-0.6b`, `uv run kev gui --model preset:qwen3-0.6b`).
 
 Main options:
 
