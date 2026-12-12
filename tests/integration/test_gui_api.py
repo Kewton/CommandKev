@@ -10,8 +10,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from commandkev.config import ServeConfig
+from commandkev.core.engine import CommandKevEngine
 from commandkev.gui.app import create_gui_app, is_local_request_allowed
 from commandkev.gui.registry import Workspace
+from commandkev.schemas import ScoreSpansRequest
 
 pytestmark = pytest.mark.integration
 
@@ -205,39 +208,175 @@ def test_gui_end_to_end_dataset_train_eval_bench(client: TestClient, workspace: 
     assert status["state"] == "succeeded"
 
 
+STATIC_DIR = REPO_ROOT / "src" / "commandkev" / "gui" / "static"
+SCENARIOS_JS = STATIC_DIR / "scenarios.js"
+SCENARIOS_JSON_RE = re.compile(
+    r"/\*SCENARIOS_JSON_START\*/(.*?)/\*SCENARIOS_JSON_END\*/", re.DOTALL
+)
+NAV_TABS = ["home", "playground", "integrate", "models", "data", "train", "jobs"]
+# Only third-party runtime dependencies are forbidden; an XML namespace URL is not a CDN.
+CDN_MARKERS = (
+    "//cdn.",
+    "unpkg.com",
+    "jsdelivr",
+    "cdnjs.cloudflare.com",
+    "fonts.googleapis.com",
+    "esm.sh",
+)
+
+
+def _scenarios() -> dict[str, dict]:
+    match = SCENARIOS_JSON_RE.search(SCENARIOS_JS.read_text(encoding="utf-8"))
+    assert match is not None, "scenarios.js must keep its JSON markers"
+    data = json.loads(match.group(1))
+    by_key = {item["key"]: item for item in data}
+    assert {"pytest", "grep", "nudge"} <= set(by_key)
+    return by_key
+
+
+def _score_payload(scenario: dict, *, session_id: str | None = None) -> dict:
+    payload = {
+        "intent": scenario["intent"],
+        "raw_text": scenario["raw_text"],
+        "source_type": scenario["source_type"],
+        "token_budget": scenario["token_budget"],
+        "tool_name": scenario["tool_name"],
+        "is_error": scenario["is_error"],
+    }
+    if session_id is not None:
+        payload["session_id"] = session_id
+    return payload
+
+
 def test_static_ui_is_served(client: TestClient) -> None:
     r = client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307) and r.headers["location"] == "/ui/"
     page = client.get("/ui/")
     assert page.status_code == 200 and "CommandKev" in page.text
     assert 'src="app.js"' in page.text
-    js = client.get("/ui/app.js")
-    assert js.status_code == 200 and "javascript" in js.headers["content-type"]
-    assert "innerHTML" not in js.text  # all dynamic text goes through textContent / DOM nodes
-    assert client.get("/ui/style.css").status_code == 200
-    i18n = client.get("/ui/i18n.js")
-    assert i18n.status_code == 200 and "javascript" in i18n.headers["content-type"]
     assert 'id="lang"' in page.text
-    # Native blocking dialogs are replaced by the in-page confirmDialog()
-    assert re.search(r"(?<![\w.])confirm\(", js.text) is None
-    assert "alert(" not in js.text and "prompt(" not in js.text
+    assert client.get("/ui/style.css").status_code == 200
+
+    assert re.findall(r'data-tab="(\w+)"', page.text) == NAV_TABS
+    app_js = client.get("/ui/app.js")
+    assert app_js.status_code == 200 and "javascript" in app_js.headers["content-type"]
+    # The default route is #home; #inference stays as a compatibility alias for #playground.
+    assert '|| "home"' in app_js.text
+    assert '"#home"' in app_js.text
+    assert '"inference"' in app_js.text
+
+    js_files = sorted(STATIC_DIR.glob("*.js"))
+    assert len(js_files) >= 6
+    for path in js_files:
+        res = client.get(f"/ui/{path.name}")
+        assert res.status_code == 200, path.name
+        assert "javascript" in res.headers["content-type"], path.name
+        text = res.text
+        # XSS-safe rendering: every dynamic value goes through textContent / DOM nodes.
+        assert "innerHTML" not in text, path.name
+        # Native blocking dialogs are replaced by the in-page confirmDialog().
+        assert re.search(r"(?<![\w.])confirm\(", text) is None, path.name
+        assert "alert(" not in text, path.name
+        assert "prompt(" not in text, path.name
+        # Build-free UI: no external CDN / third-party runtime.
+        for marker in CDN_MARKERS:
+            assert marker not in text, (path.name, marker)
+    for marker in CDN_MARKERS:
+        assert marker not in page.text
+
     # API routes still take precedence over the static mount
     assert client.get("/ui/api/info").status_code == 200
 
 
+def test_serving_lists_all_six_kev_endpoints(client: TestClient) -> None:
+    serving = client.get("/ui/api/serving").json()
+    paths = [e["path"] for e in serving["endpoints"]]
+    assert len(paths) == 6
+    assert "/v1/kev/metrics" in paths
+
+
 def test_every_ui_string_has_an_english_translation() -> None:
-    static = Path(__file__).resolve().parents[2] / "src" / "commandkev" / "gui" / "static"
-    app_js = (static / "app.js").read_text(encoding="utf-8")
-    i18n_js = (static / "i18n.js").read_text(encoding="utf-8")
+    i18n_js = (STATIC_DIR / "i18n.js").read_text(encoding="utf-8")
     keys = set(re.findall(r'^\s+"((?:[^"\\]|\\.)*)":', i18n_js, re.M))
-    used = set(re.findall(r'\bt\("((?:[^"\\]|\\.)*)"', app_js))
+    used: set[str] = set()
+    scripts = [p for p in sorted(STATIC_DIR.glob("*.js")) if p.name != "i18n.js"]
+    for path in scripts:
+        used |= set(re.findall(r'\bt\("((?:[^"\\]|\\.)*)"', path.read_text(encoding="utf-8")))
     used |= {
-        lbl for lbl in re.findall(r'data-tab="\w+">([^<]+)<', (static / "index.html").read_text())
+        lbl
+        for lbl in re.findall(
+            r'data-tab="\w+">([^<]+)<', (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        )
     }
     assert used, "no t() calls found"
     assert sorted(used - keys) == []
-    # No Japanese literal may bypass t() (kvList keys are translated inside kvList).
+    # No Japanese literal may bypass t(); i18n.js is the dictionary itself.
     jp = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
-    for m in re.finditer(r'"(?:[^"\\\n]|\\.)*"', app_js):
-        if jp.search(m.group(0)):
-            assert app_js[m.start() - 2 : m.start()] == "t(", m.group(0)
+    for path in scripts:
+        source = path.read_text(encoding="utf-8")
+        for match in re.finditer(r'"(?:[^"\\\n]|\\.)*"', source):
+            if jp.search(match.group(0)):
+                assert source[match.start() - 2 : match.start()] == "t(", (
+                    path.name,
+                    match.group(0),
+                )
+
+
+def test_playground_scenarios_compress_and_keep_protected_spans(
+    client: TestClient,
+) -> None:
+    scenarios = _scenarios()
+    for key in ("pytest", "grep"):
+        scenario = scenarios[key]
+        r = client.post("/v1/kev/score_spans", json=_score_payload(scenario))
+        assert r.status_code == 200, r.text
+        spans = r.json()["spans"]
+        assert spans
+        tokens_in = sum(s["token_count"] for s in spans)
+        tokens_out = sum(s["token_count"] for s in spans if s["selected"])
+        assert tokens_out < tokens_in, key
+        if key == "pytest":
+            protected = [s for s in spans if s["protected"]]
+            assert protected, "the pytest traceback must stay protected"
+            assert all(s["selected"] for s in protected)
+
+
+def test_repeated_error_scenario_returns_a_nudge_and_counts_it(client: TestClient) -> None:
+    scenario = _scenarios()["nudge"]
+    session_id = "scenario-nudge"
+    advisory = None
+    for _ in range(3):
+        r = client.post(
+            "/v1/kev/score_spans",
+            json=_score_payload(scenario, session_id=session_id),
+        )
+        assert r.status_code == 200, r.text
+        advisory = r.json()["advisory"]
+    assert advisory is not None
+    assert advisory["trigger"] == "semantic_error_repeat"
+    assert advisory["recommended_nudge"]
+    metrics = client.get("/v1/kev/metrics").json()
+    assert metrics["advisory_semantic_repeat"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_shadow_mode_never_returns_a_nudge() -> None:
+    scenario = _scenarios()["nudge"]
+    engine = CommandKevEngine(ServeConfig(backend="heuristic", mode="shadow"))
+    try:
+        for _ in range(3):
+            res = await engine.score_spans(
+                ScoreSpansRequest(
+                    session_id="shadow-nudge",
+                    intent=scenario["intent"],
+                    raw_text=scenario["raw_text"],
+                    source_type=scenario["source_type"],
+                    token_budget=scenario["token_budget"],
+                    tool_name=scenario["tool_name"],
+                    is_error=scenario["is_error"],
+                )
+            )
+            assert res.advisory is None
+        assert engine.metrics()["advisory_semantic_repeat"] == 0
+    finally:
+        engine.close()

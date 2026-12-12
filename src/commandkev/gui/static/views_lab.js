@@ -1,0 +1,481 @@
+// Lab views: Datasets, Train, Jobs.
+
+import { t } from "./i18n.js";
+import {
+  h, replace, toast, copyText, badge, codeBox, kvList, metricsTable, lossChart, stepsView,
+  openDrawer, confirmDialog, fileField, fmtTime, fmtDuration, fmtNum, splitLabel, countsText,
+  api, guarded,
+} from "./ui.js";
+
+function panel(title, desc, ...children) {
+  return h("section", { class: "panel" },
+    h("div", { class: "panel-header" },
+      h("div", {}, h("h2", {}, title), desc ? h("p", {}, desc) : null)),
+    ...children);
+}
+
+function makeTabs(items) {
+  const bar = h("div", { class: "tabs" });
+  const body = h("div");
+  const buttons = items.map(([label, content], i) => {
+    const b = h("button", { type: "button", onclick: () => select(i) }, label);
+    bar.append(b);
+    return b;
+  });
+  const select = (i) => {
+    buttons.forEach((b, j) => b.classList.toggle("active", i === j));
+    replace(body, items[i][1]);
+  };
+  select(0);
+  return h("div", {}, bar, body);
+}
+
+// ---------------------------------------------------------------------------
+// Datasets
+// ---------------------------------------------------------------------------
+
+export const DataView = {
+  createVisible: false,
+
+  mount(root, params, ctx) {
+    this.root = root;
+    this.list = h("div");
+    this.createPanel = h("section", { class: "panel" });
+    this.buildCreate(ctx);
+    this.createPanel.hidden = !this.createVisible;
+    this.toggleButton = h("button", {
+      class: "primary",
+      type: "button",
+      onclick: () => {
+        this.createVisible = !this.createVisible;
+        this.createPanel.hidden = !this.createVisible;
+      },
+    }, `+ ${t("データセットを作成")}`);
+    replace(root,
+      panel(t("データセット一覧"), t("カスタムモデルの学習・評価に使うデータセット（公式プリセットだけ使う場合は不要です）"),
+        h("div", { class: "row", style: "align-items:center;margin-bottom:12px" },
+          this.toggleButton,
+          h("button", { type: "button", class: "small", onclick: () => ctx.refresh() }, t("再読込")),
+        ),
+        this.list),
+      this.createPanel,
+    );
+    this.refresh(ctx);
+  },
+
+  refresh(ctx) {
+    if (!this.list) return;
+    const rows = (ctx.store.datasets || []).map((d) => h("tr", { class: "clickable", onclick: () => this.openDrawer(ctx, d.name) },
+      h("td", {}, h("strong", {}, d.name)),
+      h("td", {}, badge(d.layout)),
+      h("td", {}, d.source),
+      h("td", {}, badge(d.status)),
+      h("td", {}, d.splits.map((s) => h("div", {}, h("code", {}, splitLabel(s.split)), " ", countsText(s.counts)))),
+      h("td", { class: "note" }, fmtTime(d.created_at)),
+    ));
+    replace(this.list, rows.length
+      ? h("table", {},
+        h("thead", {}, h("tr", {},
+          h("th", {}, t("名前")),
+          h("th", {}, t("構造")),
+          h("th", {}, t("作成元")),
+          h("th", {}, t("状態")),
+          h("th", {}, t("split / 件数")),
+          h("th", {}, t("作成日時")),
+        )),
+        h("tbody", {}, rows))
+      : h("p", { class: "empty" }, t("データセットがありません。上のボタンから作成してください。")));
+  },
+
+  buildCreate(ctx) {
+    const synthetic = h("form", { onsubmit: (e) => this.submitSynthetic(ctx, e) },
+      h("div", { class: "row" },
+        h("label", { class: "field" }, t("データセット名"), h("input", { name: "name", required: true, placeholder: "syn-001" })),
+        h("label", { class: "field" }, t("タスク数"), h("input", { name: "num_tasks", type: "number", min: 1, value: 24 })),
+        h("label", { class: "field" }, "seed", h("input", { name: "seed", type: "number", value: 42 })),
+      ),
+      h("div", { class: "row" },
+        h("label", { class: "field" }, t("検証比率"), h("input", { name: "val_ratio", type: "number", step: "0.05", min: 0.05, max: 0.95, value: 0.25 })),
+        h("label", { class: "field" }, t("分割キー"), h("select", { name: "group_key" }, h("option", {}, "task_id"), h("option", {}, "repo"))),
+      ),
+      h("label", { class: "field" }, t("除外タスクID（カンマ区切り・任意）"), h("input", { name: "exclude", placeholder: "task-0001,task-0002" })),
+      h("div", {}, h("button", { class: "primary", type: "submit" }, t("合成データを生成"))),
+    );
+
+    const upload = h("form", { onsubmit: (e) => this.submitTraces(ctx, e) },
+      h("div", { class: "row" },
+        h("label", { class: "field" }, t("データセット名"), h("input", { name: "name", required: true, placeholder: "traces-001" })),
+        h("label", { class: "field" }, t("検証比率"), h("input", { name: "val_ratio", type: "number", step: "0.05", min: 0.05, max: 0.95, value: 0.25 })),
+        h("label", { class: "field" }, t("分割キー"), h("select", { name: "group_key" }, h("option", {}, "task_id"), h("option", {}, "repo"))),
+      ),
+      h("label", { class: "field" }, t("トレース JSONL（AgentTraceRecord）"), fileField(h("input", { name: "file", type: "file", accept: ".jsonl,.ndjson,application/x-ndjson", required: true }))),
+      h("label", { class: "field" }, t("除外タスクID（カンマ区切り・任意）"), h("input", { name: "exclude" })),
+      h("div", {}, h("button", { class: "primary", type: "submit" }, t("アップロードして抽出"))),
+    );
+
+    const corpus = h("form", { onsubmit: (e) => this.submitCorpus(ctx, e) },
+      h("div", { class: "row" },
+        h("label", { class: "field" }, t("データセット名"), h("input", { name: "name", required: true, placeholder: "swe-001" })),
+        h("label", { class: "field" }, t("HF データセット ID"), h("input", { name: "dataset_id", value: "SWE-bench/SWE-smith-trajectories" })),
+      ),
+      h("div", { class: "row" },
+        h("label", { class: "field" }, t("resolved 件数"), h("input", { name: "resolved", type: "number", min: 0, value: 50 })),
+        h("label", { class: "field" }, t("unresolved 件数"), h("input", { name: "unresolved", type: "number", min: 0, value: 50 })),
+        h("label", { class: "field" }, "seed", h("input", { name: "seed", type: "number", value: 42 })),
+      ),
+      h("label", { class: "field" }, t("ホールドアウトリポジトリ（カンマ区切り・任意）"), h("input", { name: "holdout" })),
+      h("label", { class: "field" }, t("除外タスクID（カンマ区切り・任意）"), h("input", { name: "exclude" })),
+      h("p", { class: "note" }, t("git replay（ローカルリポジトリの再生・テスト実行）は安全のため CLI 専用です: kev corpus build --replay-repo ...")),
+      h("div", {}, h("button", { class: "primary", type: "submit" }, t("コーパスを構築"))),
+    );
+
+    replace(this.createPanel,
+      h("div", { class: "panel-header" }, h("div", {}, h("h2", {}, t("データセットを作成")))),
+      makeTabs([
+        [t("合成データ"), synthetic],
+        [t("トレースをアップロード"), upload],
+        [t("公開 SWE コーパス"), corpus],
+      ]),
+    );
+  },
+
+  excludeList(v) {
+    return (v || "").split(",").map((s) => s.trim()).filter(Boolean);
+  },
+
+  async submitSynthetic(ctx, e) {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const job = await guarded(() => api("POST", "/datasets/synthetic", {
+      name: f.get("name"), num_tasks: Number(f.get("num_tasks")), seed: Number(f.get("seed")),
+      val_ratio: Number(f.get("val_ratio")), group_key: f.get("group_key"),
+      exclude_task_ids: this.excludeList(f.get("exclude")),
+    }), t("合成データの生成を開始しました"));
+    if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+  },
+
+  async submitTraces(ctx, e) {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const file = f.get("file");
+    const q = new URLSearchParams({ val_ratio: f.get("val_ratio"), group_key: f.get("group_key"), exclude_task_ids: f.get("exclude") || "" });
+    const job = await guarded(() => api("POST", `/datasets/${encodeURIComponent(f.get("name"))}/traces?${q}`, file, {
+      headers: { "content-type": "application/x-ndjson" },
+    }), t("アップロードしました。抽出ジョブを開始します"));
+    if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+  },
+
+  async submitCorpus(ctx, e) {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const job = await guarded(() => api("POST", "/datasets/corpus", {
+      name: f.get("name"), dataset_id: f.get("dataset_id"), resolved: Number(f.get("resolved")),
+      unresolved: Number(f.get("unresolved")), seed: Number(f.get("seed")),
+      holdout_repos: this.excludeList(f.get("holdout")), exclude_task_ids: this.excludeList(f.get("exclude")),
+    }), t("コーパス構築を開始しました"));
+    if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+  },
+
+  async openDrawer(ctx, name) {
+    const d = await guarded(() => api("GET", `/datasets/${encodeURIComponent(name)}`));
+    if (!d) return;
+    const splitSel = h("select", {}, d.splits.map((s) => h("option", { value: s.split }, splitLabel(s.split))));
+    const files = ["span_train", "span_val", "span_test", "guard_train", "guard_val", "guard_test"];
+    if (d.layout === "corpus") files.push("all_span", "all_guard");
+    if (d.source === "traces") files.push("traces");
+    if (d.source === "synthetic") files.push("synthetic_traces");
+    const fileSel = h("select", {}, files.map((f) => h("option", {}, f)));
+    const out = h("pre", {}, t("プレビューを選択してください"));
+    const doPreview = async () => {
+      const q = new URLSearchParams({ split: splitSel.value || ".", file: fileSel.value, limit: 5 });
+      const res = await guarded(() => api("GET", `/datasets/${encodeURIComponent(name)}/preview?${q}`));
+      if (res) out.textContent = res.rows.length ? res.rows.map((r) => JSON.stringify(r, null, 2)).join("\n\n") : t("(空)");
+    };
+    const body = [
+      kvList({ 構造: d.layout, 作成元: d.source, 状態: d.status, 作成日時: fmtTime(d.created_at), ...(d.all_counts || {}) }),
+      h("h3", {}, t("パラメータ")), h("pre", {}, JSON.stringify(d.manifest.params ?? {}, null, 2)),
+      d.holdout_repos ? [h("h3", {}, t("ホールドアウトリポジトリ")), h("pre", {}, JSON.stringify(d.holdout_repos))] : null,
+      d.manifest.job_id
+        ? h("p", { class: "note" }, t("作成ジョブ: "), h("a", { href: `#jobs?id=${encodeURIComponent(d.manifest.job_id)}` }, d.manifest.job_id))
+        : null,
+      h("h3", {}, t("プレビュー")),
+      h("div", { class: "row" }, h("label", { class: "field" }, "split", splitSel), h("label", { class: "field" }, t("ファイル"), fileSel), h("button", { type: "button", onclick: doPreview }, t("プレビュー"))),
+      out,
+    ];
+    const footer = [
+      h("button", {
+        class: "primary",
+        type: "button",
+        onclick: () => { ctx.go(`#train?dataset=${encodeURIComponent(name)}`); },
+      }, t("このデータで学習")),
+      h("button", { class: "danger", type: "button", onclick: () => this.remove(ctx, name) }, t("削除")),
+    ];
+    openDrawer({ title: t("データセット: {name}", { name }), badges: [badge(d.status)], body, footer });
+    if (d.splits.length) doPreview();
+  },
+
+  async remove(ctx, name) {
+    if (!(await confirmDialog(t("データセット「{name}」を削除しますか？", { name }), { okLabel: t("削除"), danger: true }))) return;
+    const ok = await guarded(() => api("DELETE", `/datasets/${encodeURIComponent(name)}`), t("削除しました"));
+    if (ok) { ctx.closeDrawer(); await ctx.refresh(); }
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Train
+// ---------------------------------------------------------------------------
+
+export const TrainView = {
+  watching: null,
+
+  mount(root, params, ctx) {
+    this.initialDataset = params.get("dataset");
+    this.presetShown = false;
+    this.dsSel = h("select", { name: "dataset", required: true });
+    this.splitSel = h("select", { name: "split" });
+    this.presetSel = h("select", { name: "preset", required: true });
+    this.presetInfo = h("pre", { style: "max-height:320px" });
+    this.presetWarn = h("div");
+    this.dsSel.addEventListener("change", () => this.fillSplits());
+    this.presetSel.addEventListener("change", () => this.showPreset());
+    this.progress = h("div");
+
+    this.form = h("form", { onsubmit: (e) => this.submit(ctx, e) },
+      h("div", { class: "row" },
+        h("label", { class: "field" }, t("モデル名（出力先）"), h("input", { name: "model_name", required: true, placeholder: "kev-qwen3-0.6b-001" })),
+        h("label", { class: "field" }, t("対象データセット"), this.dsSel),
+        h("label", { class: "field" }, "split", this.splitSel),
+      ),
+      h("label", { class: "field" }, t("学習テンプレート（YAML）"), this.presetSel),
+      this.presetWarn,
+      h("div", { class: "row", style: "align-items:center;margin:6px 0 4px" },
+        h("label", { class: "inline" }, h("input", { type: "checkbox", name: "calibrate_after", checked: true }), t("較正")),
+        h("label", { class: "inline" }, h("input", { type: "checkbox", name: "eval_after", checked: true }), t("評価")),
+        h("label", { class: "field", style: "flex:0 1 140px" }, t("評価 split"), h("select", { name: "eval_split" }, h("option", {}, "val"), h("option", {}, "test"))),
+        h("label", { class: "field", style: "flex:0 1 140px" }, t("トークン予算"), h("input", { name: "budget", type: "number", min: 1, value: 500 })),
+      ),
+      h("details", { class: "disclosure" },
+        h("summary", {}, t("詳細設定（ハイパラ上書き）")),
+        h("div", { class: "disclosure-body" },
+          h("div", { class: "row" },
+            h("label", { class: "field" }, "epochs", h("input", { name: "epochs", type: "number", min: 1, placeholder: t("テンプレート") })),
+            h("label", { class: "field" }, "learning_rate", h("input", { name: "learning_rate", type: "number", step: "any", min: 0, placeholder: t("テンプレート") })),
+            h("label", { class: "field" }, "micro_batch_size", h("input", { name: "micro_batch_size", type: "number", min: 1, placeholder: t("テンプレート") })),
+            h("label", { class: "field" }, "backend", h("select", { name: "backend" }, h("option", { value: "" }, t("(テンプレート)")), h("option", {}, "auto"), h("option", {}, "mlx"), h("option", {}, "torch"))),
+            h("label", { class: "field" }, "seed", h("input", { name: "seed", type: "number", placeholder: t("テンプレート") })),
+          ),
+        ),
+      ),
+      h("details", { class: "disclosure" },
+        h("summary", {}, t("学習テンプレートの YAML 内容を確認")),
+        h("div", { class: "disclosure-body" }, this.presetInfo),
+      ),
+      h("div", { style: "margin-top:16px" }, h("button", { class: "primary", type: "submit" }, t("学習を開始"))),
+      h("p", { class: "note" }, t("学習・較正・評価・ベンチは GPU 競合を避けるため 1 件ずつ順番に実行されます（ジョブタブで確認・キャンセルできます）。")),
+    );
+
+    replace(root,
+      panel(t("学習ジョブを作成"), t("基本項目を選ぶだけで 学習 → 較正 → 評価 を一括実行します。"), this.form),
+      panel(t("進捗"), null, this.progress),
+    );
+    this.storeDatasets = ctx.store.datasets || [];
+    this.storePresets = ctx.store.presets || [];
+    this.fillOptions();
+    this.renderProgress(ctx);
+  },
+
+  refresh(ctx) {
+    this.storeDatasets = ctx.store.datasets || [];
+    this.storePresets = ctx.store.presets || [];
+    this.fillOptions();
+    this.renderProgress(ctx);
+  },
+
+  fillOptions() {
+    const curDs = this.dsSel.value || this.initialDataset;
+    replace(this.dsSel, (this.storeDatasets || []).filter((d) => d.status === "ready" && d.splits.length)
+      .map((d) => h("option", { value: d.name, selected: d.name === curDs }, d.name)));
+    this.fillSplits();
+    const trainPresets = (this.storePresets || []).filter((p) => p.kind === "train");
+    const curPreset = this.presetSel.value
+      || (trainPresets.find((p) => p.name === "train_default.yaml") ?? trainPresets[0])?.name;
+    replace(this.presetSel, trainPresets.map((p) => h("option", { value: p.name, selected: p.name === curPreset }, `${p.name}${p.backbone_id ? `  (${p.backbone_id})` : ""}`)));
+    if (!this.presetShown && this.presetSel.value) { this.presetShown = true; this.showPreset(); }
+  },
+
+  fillSplits() {
+    const cur = this.splitSel.value;
+    const d = (this.storeDatasets || []).find((x) => x.name === this.dsSel.value);
+    replace(this.splitSel, (d?.splits || []).map((s) => h("option", { value: s.split, selected: s.split === cur }, `${splitLabel(s.split)}  [${countsText(s.counts)}]`)));
+  },
+
+  async showPreset() {
+    if (!this.presetSel.value) { this.presetInfo.textContent = t("学習用テンプレートがありません"); return; }
+    const meta = (this.storePresets || []).find((p) => p.name === this.presetSel.value);
+    replace(this.presetWarn, meta?.backbone_id && !meta.backbone_id.startsWith("dummy")
+      ? h("p", { class: "warnbox" }, t("このテンプレートは {backbone} を使用します。初回はバックボーンのダウンロードと特徴抽出に時間がかかります（進捗はジョブのログで確認できます）。", { backbone: meta.backbone_id }))
+      : null);
+    const p = await guarded(() => api("GET", `/presets/${encodeURIComponent(this.presetSel.value)}`));
+    if (p) this.presetInfo.textContent = p.yaml;
+  },
+
+  async submit(ctx, e) {
+    e.preventDefault();
+    const f = new FormData(this.form);
+    const overrides = {};
+    for (const k of ["epochs", "micro_batch_size", "seed"]) if (f.get(k)) overrides[k] = Number(f.get(k));
+    if (f.get("learning_rate")) overrides.learning_rate = Number(f.get("learning_rate"));
+    if (f.get("backend")) overrides.backend = f.get("backend");
+    const body = {
+      model_name: f.get("model_name"), dataset: f.get("dataset"), split: f.get("split") || ".", preset: f.get("preset"),
+      overrides, calibrate_after: f.get("calibrate_after") === "on", eval_after: f.get("eval_after") === "on",
+      eval_split: f.get("eval_split"), budget: Number(f.get("budget")),
+    };
+    const job = await guarded(() => api("POST", "/train", body), t("学習ジョブを開始しました"));
+    if (job) {
+      this.watching = { jobId: job.id, model: body.model_name };
+      await ctx.refresh();
+    }
+  },
+
+  async renderProgress(ctx) {
+    if (!this.progress) return;
+    const jobs = ctx.store.jobs || [];
+    if (!this.watching) {
+      const running = jobs.find((j) => j.kind === "train" && (j.state === "running" || j.state === "queued"));
+      if (running) this.watching = { jobId: running.id, model: running.target?.model };
+    }
+    if (!this.watching) {
+      replace(this.progress, h("div", { class: "empty" }, t("実行中の学習ジョブはありません")));
+      return;
+    }
+    const job = jobs.find((j) => j.id === this.watching.jobId);
+    if (!job) {
+      replace(this.progress, h("div", { class: "empty" }, t("実行中の学習ジョブはありません")));
+      return;
+    }
+    const modelId = this.watching.model;
+    const model = modelId
+      ? await api("GET", "/models/" + String(modelId).split("/").map(encodeURIComponent).join("/")).catch(() => null)
+      : null;
+    replace(this.progress,
+      h("div", { class: "row", style: "align-items:center;margin-bottom:10px" },
+        h("strong", {}, job.title ?? job.id), badge(job.state), stepsView(job),
+        h("span", { class: "note" }, t("経過 {d}", { d: fmtDuration(job.started_at, job.finished_at) })),
+        h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ログを見る")),
+        (job.state === "running" || job.state === "queued")
+          ? h("button", { class: "danger small", type: "button", onclick: () => this.cancel(ctx, job.id) }, t("キャンセル"))
+          : null,
+        job.state === "succeeded" && modelId
+          ? h("a", { href: `#models?id=${encodeURIComponent(modelId)}` }, t("モデルを開く"))
+          : null,
+      ),
+      job.error ? h("p", { class: "warnbox" }, job.error) : null,
+      model ? lossChart(model.train_log || []) : null,
+      model?.eval ? [h("h3", {}, t("評価結果")), metricsTable(model.eval, ["command", "backend_name"])] : null,
+    );
+  },
+
+  async cancel(ctx, id) {
+    if (!(await confirmDialog(t("このジョブをキャンセルしますか？"), { danger: true }))) return;
+    await guarded(() => api("POST", `/jobs/${encodeURIComponent(id)}/cancel`), t("キャンセルを要求しました"));
+    await ctx.refresh();
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
+export const JobsView = {
+  pendingId: null,
+  openFor: null,
+
+  mount(root, params, ctx) {
+    this.root = root;
+    this.pendingId = params.get("id");
+    this.list = h("div");
+    replace(root,
+      panel(t("ジョブ一覧"), t("実行中・最近のバックグラウンド処理"),
+        h("div", { class: "row", style: "align-items:center;margin-bottom:12px" },
+          h("button", { type: "button", class: "small", onclick: () => ctx.refresh() }, t("再読込")),
+        ),
+        this.list),
+    );
+    this.refresh(ctx);
+  },
+
+  refresh(ctx) {
+    if (!this.list) return;
+    const jobs = ctx.store.jobs || [];
+    const rows = jobs.map((j) => h("tr", { class: "clickable", onclick: () => { this.openFor = j.id; this.openDrawer(ctx, j.id); } },
+      h("td", {}, badge(j.state)),
+      h("td", {}, j.title ?? j.id, h("div", { class: "note" }, j.id)),
+      h("td", {}, j.kind),
+      h("td", {}, stepsView(j)),
+      h("td", { class: "note" }, fmtTime(j.created_at)),
+      h("td", { class: "num" }, fmtDuration(j.started_at, j.finished_at)),
+    ));
+    replace(this.list, rows.length
+      ? h("table", {},
+        h("thead", {}, h("tr", {},
+          h("th", {}, t("状態")),
+          h("th", {}, t("ジョブ")),
+          h("th", {}, t("種別")),
+          h("th", {}, t("ステップ")),
+          h("th", {}, t("作成")),
+          h("th", {}, t("経過")),
+        )),
+        h("tbody", {}, rows))
+      : h("p", { class: "empty" }, t("ジョブはまだありません")));
+
+    if (this.pendingId) {
+      const id = this.pendingId;
+      this.pendingId = null;
+      this.openFor = id;
+      this.openDrawer(ctx, id);
+    }
+  },
+
+  async openDrawer(ctx, id, stream = "stdout") {
+    const job = (ctx.store.jobs || []).find((j) => j.id === id);
+    if (!job) return;
+    const logEl = h("pre", { class: "log" }, t("読み込み中…"));
+    const tabs = h("div", { class: "tabs" }, ["stdout", "stderr"].map((s) =>
+      h("button", {
+        type: "button",
+        class: stream === s ? "active" : "",
+        onclick: () => this.openDrawer(ctx, id, s),
+      }, s)));
+    const body = [
+      kvList({
+        [t("ジョブ ID")]: job.id, 種別: job.kind, 作成: fmtTime(job.created_at),
+        開始: fmtTime(job.started_at), 終了: fmtTime(job.finished_at),
+        exit_code: job.exit_code, 対象: job.target,
+      }),
+      job.error ? h("p", { class: "warnbox" }, job.error) : null,
+      h("h3", {}, t("ステップ")),
+      h("table", {}, h("tbody", {}, (job.steps || []).map((s) => h("tr", {},
+        h("td", {}, s.name), h("td", {}, badge(s.state)), h("td", {}, h("code", {}, `kev ${(s.argv || []).join(" ")}`)))))),
+      h("h3", {}, t("ログ（末尾）")),
+      tabs,
+      logEl,
+    ];
+    const footer = [
+      h("button", { type: "button", class: "small", onclick: async () => copyText(logEl.textContent || "") }, t("ログをコピー")),
+      (job.state === "running" || job.state === "queued")
+        ? h("button", { class: "danger", type: "button", onclick: () => this.cancel(ctx, job.id) }, t("キャンセル"))
+        : null,
+    ].filter(Boolean);
+    openDrawer({ title: t("ジョブ: {title}", { title: job.title ?? job.id }), badges: [badge(job.state)], body, footer });
+    const text = await api("GET", `/jobs/${encodeURIComponent(job.id)}/log?stream=${stream}&tail=200000`, undefined, { raw: true }).catch((e) => e.message);
+    logEl.textContent = text || t("(空)");
+    logEl.scrollTop = logEl.scrollHeight;
+  },
+
+  async cancel(ctx, id) {
+    if (!(await confirmDialog(t("このジョブをキャンセルしますか？"), { danger: true }))) return;
+    await guarded(() => api("POST", `/jobs/${encodeURIComponent(id)}/cancel`), t("キャンセルを要求しました"));
+    await ctx.refresh();
+  },
+};

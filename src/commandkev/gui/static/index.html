@@ -7,24 +7,62 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>CommandKev</h1>
-    <nav id="nav">
-      <a href="#data" data-tab="data">データ</a>
-      <a href="#models" data-tab="models">モデル</a>
-      <a href="#train" data-tab="train">学習</a>
-      <a href="#jobs" data-tab="jobs">ジョブ</a>
-      <a href="#inference" data-tab="inference">推論</a>
-    </nav>
-    <div class="spacer"></div>
-    <div id="status" class="meta"></div>
-    <select id="lang" aria-label="Language">
-      <option value="en">EN</option>
-      <option value="ja">日本語</option>
-    </select>
-  </header>
-  <main id="view"></main>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">K</div>
+        <div class="brand-text">
+          <strong>CommandKev</strong>
+          <span class="brand-sub" id="brand-sub">workspace</span>
+        </div>
+      </div>
+
+      <div class="status-pill-card" id="sidebar-status"></div>
+
+      <nav class="nav-groups" id="nav">
+        <div class="nav-group">
+          <div class="nav-group-label" data-i18n="運用・体験">運用・体験</div>
+          <a href="#home" data-i18n="ホーム" data-tab="home">ホーム</a>
+          <a href="#playground" data-i18n="試す" data-tab="playground">試す</a>
+          <a href="#integrate" data-i18n="接続ガイド" data-tab="integrate">接続ガイド</a>
+          <a href="#models" data-i18n="モデル" data-tab="models">モデル</a>
+        </div>
+        <div class="nav-group">
+          <div class="nav-group-label" data-i18n="学習・実験 (Lab)">学習・実験 (Lab)</div>
+          <a href="#data" data-i18n="データ" data-tab="data">データ</a>
+          <a href="#train" data-i18n="学習" data-tab="train">学習</a>
+          <a href="#jobs" data-i18n="ジョブ" data-tab="jobs">ジョブ</a>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="footer-row">
+          <select id="lang" aria-label="Language">
+            <option value="ja">日本語</option>
+            <option value="en">English</option>
+          </select>
+          <select id="theme" aria-label="Theme">
+            <option value="auto">Auto</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-title" id="page-title"></div>
+        <div class="topbar-right" id="topbar-right"></div>
+      </header>
+      <main id="view"></main>
+    </div>
+  </div>
+
+  <div id="drawer-root"></div>
+  <div id="modal-root"></div>
   <div id="toast" aria-live="polite"></div>
+
   <script src="app.js" type="module"></script>
 </body>
 </html>
