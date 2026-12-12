@@ -419,6 +419,21 @@ class TestSampleTracesCli:
         assert len(records) == 9
         assert {record.language for record in records} == set(LANGUAGES)
 
+    def test_stdout_jsonl_with_result_json(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result_path = tmp_path / "result.json"
+        assert (
+            cli_main(["sample-traces", "--result-json", str(result_path), "--num-tasks", "2"]) == 0
+        )
+        out = capsys.readouterr().out
+        records = [AgentTraceRecord.model_validate(json.loads(line)) for line in out.splitlines()]
+        assert len(records) == 2
+        summary = json.loads(result_path.read_text(encoding="utf-8"))
+        assert summary["command"] == "sample-traces"
+        assert summary["records"] == 2
+        assert summary["out"] is None
+
     def test_out_writes_file_and_summary(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
