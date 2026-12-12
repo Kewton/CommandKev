@@ -1435,7 +1435,7 @@ def register_subparsers(
         default=None,
         help=(
             "Inference backend; 'heuristic' cannot be combined with --gui "
-            "(default: auto with --preset/--model, else heuristic)"
+            "(default: auto with --preset/--weights/--model, else from --config or heuristic)"
         ),
     )
     p_up.add_argument(
@@ -1444,7 +1444,7 @@ def register_subparsers(
         default=None,
         help=(
             "active: apply span selection, guard, and soft nudges; shadow: log only "
-            "without intervening (default: from --config, or active)"
+            "without intervening (default: active, or from --config without --preset)"
         ),
     )
     p_up.add_argument(

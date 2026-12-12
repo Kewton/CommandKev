@@ -100,10 +100,34 @@ def _iter_subcommands(
 ) -> Iterator[tuple[ParserPath, str, str | None]]:
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
-            for choice in action._choices_actions:
-                yield path, choice.dest, choice.help
+            declared = {choice.dest: choice.help for choice in action._choices_actions}
+            for name in action.choices:
+                yield path, name, declared.get(name)
             for name, subparser in action.choices.items():
                 yield from _iter_subcommands(subparser, path + (name,))
+
+
+def _has_help(text: object) -> bool:
+    return text is not None and text is not argparse.SUPPRESS and bool(str(text).strip())
+
+
+def _argument_help_offenders(
+    parser: argparse.ArgumentParser,
+) -> list[tuple[ParserPath, tuple[str, ...]]]:
+    offenders = []
+    for path, action in _iter_actions(parser):
+        if not _has_help(action.help):
+            label = tuple(action.option_strings) or (action.dest,)
+            offenders.append((path, label))
+    return offenders
+
+
+def _subcommand_help_offenders(parser: argparse.ArgumentParser) -> list[tuple[ParserPath, str]]:
+    offenders = []
+    for path, name, help_text in _iter_subcommands(parser):
+        if not _has_help(help_text):
+            offenders.append((path, name))
+    return offenders
 
 
 def _option_action(
@@ -121,24 +145,42 @@ def _option_action(
     raise AssertionError(f"kev {' '.join(path)} has no {option} option")
 
 
-def test_every_option_has_help() -> None:
-    offenders = []
-    for path, action in _iter_actions(build_parser()):
-        if not action.option_strings:
-            continue
-        text = action.help
-        if text is None or text is argparse.SUPPRESS or not str(text).strip():
-            offenders.append((path, tuple(action.option_strings)))
-    assert offenders == [], f"options without help text: {offenders}"
+def test_every_argument_has_help() -> None:
+    offenders = _argument_help_offenders(build_parser())
+    assert offenders == [], f"arguments without help text: {offenders}"
 
 
 def test_every_subcommand_has_help() -> None:
-    offenders = [
-        (path, name)
-        for path, name, help_text in _iter_subcommands(build_parser())
-        if help_text is None or not str(help_text).strip()
-    ]
+    offenders = _subcommand_help_offenders(build_parser())
     assert offenders == [], f"subcommands without help text: {offenders}"
+
+
+def _synthetic_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="synthetic")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("no-help")
+    subparsers.add_parser("hidden", help=argparse.SUPPRESS)
+    documented = subparsers.add_parser("documented", help="documented subcommand")
+    documented.add_argument("positional")
+    documented.add_argument("--no-help")
+    documented.add_argument("--hidden", help=argparse.SUPPRESS)
+    documented.add_argument("--documented", help="documented option")
+    return parser
+
+
+def test_detects_subcommands_without_help() -> None:
+    assert _subcommand_help_offenders(_synthetic_parser()) == [
+        ((), "no-help"),
+        ((), "hidden"),
+    ]
+
+
+def test_detects_arguments_without_help() -> None:
+    assert _argument_help_offenders(_synthetic_parser()) == [
+        (("documented",), ("positional",)),
+        (("documented",), ("--no-help",)),
+        (("documented",), ("--hidden",)),
+    ]
 
 
 def test_format_help_never_raises() -> None:

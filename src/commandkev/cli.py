@@ -677,7 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.25,
         help=(
             "Fraction of groups assigned to the validation split in [0.0, 1.0) "
-            "(default: %(default)s)"
+            "(default: %(default)g)"
         ),
     )
     p_ext.add_argument(
@@ -814,7 +814,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Serving backend; auto picks mlx on Apple Silicon else torch "
-            "(default: auto with --preset, else from --config or heuristic)"
+            "(default: auto with --preset/--weights, else from --config or heuristic)"
         ),
     )
     p_srv.add_argument(
