@@ -209,7 +209,19 @@ def test_part1_custom_scores_a_pasted_log(
     assert result["fallback_used"] is False
     assert "ValueError" in result["selected_text"]
     assert result["tokens_out"] < result["tokens_in"]
+    raw_lines = [line for line in pasted.splitlines() if line.strip()]
+    assert len(result["kept_lines"]) + len(result["dropped_lines"]) == len(raw_lines)
+    assert result["dropped_lines"]
     assert "=== Part 1 — your own tool output ===" in capsys.readouterr().out
+
+
+def test_line_status_matches_duplicate_lines_one_for_one(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    kept, dropped = notebook_ns["_line_status"]("noise\nnoise\nnoise\nkept\n", "kept\nnoise\n")
+    assert kept == ["noise", "kept"]
+    assert dropped == ["noise", "noise"]
 
 
 def test_part1_custom_shows_usage_while_the_placeholder_remains(
