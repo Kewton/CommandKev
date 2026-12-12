@@ -116,18 +116,80 @@ def test_notebooks_have_no_local_paths_secrets_or_version_pins(path: Path) -> No
     assert "commandkev[torch" not in code_text
 
 
+PART_TAGS = {
+    "params",
+    "helpers",
+    "setup",
+    "part1_server",
+    "part1",
+    "part1_custom",
+    "part2_data",
+    "part2",
+    "part3_server",
+    "part3",
+    "part4",
+}
+
+
 def test_parts_and_cells_are_ordered() -> None:
     notebook = _notebook(NOTEBOOK_PATH)
     markdown = "\n".join(
         _cell_source(cell) for cell in notebook["cells"] if cell["cell_type"] == "markdown"
     )
-    positions = [markdown.find(f"Part {number}") for number in (1, 2, 3)]
+    positions = [markdown.find(f"Part {number}") for number in (1, 2, 3, 4)]
     assert all(position >= 0 for position in positions), positions
     assert positions == sorted(positions), positions
-    assert {"params", "helpers", "setup", "part1", "part2", "part3"} <= _cell_tags(NOTEBOOK_PATH)
+    assert _cell_tags(NOTEBOOK_PATH) >= PART_TAGS
     assert "The next cells" not in markdown
     assert "→ Models" not in markdown
     assert "cannot run Part 1" not in markdown
+
+
+def test_each_part_has_a_setup_and_a_run_cell() -> None:
+    tags = _cell_tags(NOTEBOOK_PATH)
+    for pair in (
+        ("part1_server", "part1"),
+        ("part2_data", "part2"),
+        ("part3_server", "part3"),
+    ):
+        assert set(pair) <= tags, pair
+
+
+def test_code_cells_do_not_import_extra_ui_libraries() -> None:
+    disallowed = {
+        "matplotlib",
+        "plotly",
+        "pandas",
+        "seaborn",
+        "ipywidgets",
+        "bokeh",
+        "altair",
+    }
+    for cell in _code_cells(NOTEBOOK_PATH):
+        tree = ast.parse(_cell_source(cell))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module]
+            else:
+                continue
+            for module in modules:
+                assert module.split(".")[0] not in disallowed, f"unexpected import {module!r}"
+
+
+def test_rendered_logs_are_html_escaped_before_display() -> None:
+    helpers = _cell_source(_cell_by_tag(NOTEBOOK_PATH, "helpers"))
+    assert "from IPython.display import HTML, display" in helpers
+    assert 'html.escape(result["raw_text"])' in helpers
+    assert 'html.escape(result["selected_text"])' in helpers
+
+
+def test_part1_custom_uses_a_pasted_variable_and_a_placeholder() -> None:
+    source = _cell_source(_cell_by_tag(NOTEBOOK_PATH, "part1_custom"))
+    assert "CUSTOM_LOG" in source
+    assert "<<<PASTE YOUR TOOL OUTPUT HERE>>>" in source
+    assert "CUSTOM_LOG_PLACEHOLDER" in source
 
 
 def test_colab_links_point_to_the_existing_notebook() -> None:
@@ -158,8 +220,23 @@ def test_generated_serve_config_matches_the_training_yaml(name: str, tmp_path: P
     build_parser().parse_args(["serve", "--config", str(path), "--weights", "model.safetensors"])
 
 
+def _notebook_text_without_sample_data() -> str:
+    """Notebook text with the embedded scenarios.js copy removed.
+
+    The bundled grep sample legitimately names ``serve_qwen3_0.6b.yaml``; the
+    assertion below is about the notebook's own instructions.
+    """
+    lines: list[str] = []
+    for cell in _notebook(NOTEBOOK_PATH)["cells"]:
+        for line in _cell_source(cell).splitlines():
+            if line.startswith("_INLINE_SCENARIOS = "):
+                continue
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def test_part3_documents_the_generated_serve_config_and_extras() -> None:
-    text = NOTEBOOK_PATH.read_text(encoding="utf-8")
+    text = _notebook_text_without_sample_data()
     assert "serve_config.yaml" in text
     assert "kev serve --config serve_config.yaml --weights model.safetensors" in text
     assert "serve_qwen3_0.6b.yaml" not in text
