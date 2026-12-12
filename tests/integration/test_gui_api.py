@@ -354,6 +354,36 @@ def test_models_restores_metrics_column_and_backend_controls() -> None:
     assert 'job.kind === "preset.pull"' in views
 
 
+def test_models_updates_elapsed_banners_without_a_signature_redraw() -> None:
+    views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
+    # The duration is refreshed before the unchanged-signature early return.
+    assert (
+        "if (sig === this.renderSig) {\n"
+        "      if (this.updateElapsed) this.updateElapsed();\n"
+        "      return;"
+    ) in views
+    assert "this.updateElapsed = () => {" in views
+    assert "fmtDuration(switchStarted)" in views
+    assert "fmtDuration(job.started_at)" in views
+    # Only the banner text node is updated; the link and selects are untouched.
+    assert "label.nodeValue = t(" in views
+    assert 'const link = h("a"' in views
+    assert 'replace(banner, label, " ", link);' in views
+    assert "this.renderSig = sig;" in views
+    # References are released when the view unmounts.
+    assert "this.updateElapsed = null;" in views
+
+
+def test_playground_sample_dropdown_is_grouped_and_busy_locked() -> None:
+    views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
+    assert 't("見本ログ（言語別）")' in views
+    assert "PRIMARY_SCENARIO_KEYS" in views
+    assert "SCENARIO_GROUP_ORDER" in views
+    assert "if (this.scenarioSel) this.scenarioSel.disabled = busy;" in views
+    assert "if (this.scenarioSel) this.scenarioSel.value = key;" in views
+    assert "this.applyScenario(this.scenarioSel.value);" in views
+
+
 def test_playground_keeps_update_session_option() -> None:
     views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
     assert 't("セッション更新")' in views

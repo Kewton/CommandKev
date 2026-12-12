@@ -128,6 +128,8 @@ uv sync --extra mlx --extra torch --extra server   # Apple Silicon 以外は --e
 
 シナリオのチップを押すと、入力が埋まり、そのまま `score_spans` が実行されます。
 
+チップに加えて、**見本ログを選ぶプルダウン**があります。Python / TypeScript / Rust / grep の言語別にグループ化され、選ぶとチップと同じく入力が埋まり、そのまま `score_spans` が実行されます。見本はすべて自作ログで、Python の AssertionError、`tsc` の型エラー、jest の失敗、`cargo build` のコンパイルエラー、`cargo test` の panic、成功した長い pytest ログを含みます。`tsc` / jest / Rust のエラー行は保護され、警告や成功の行は保護されません。
+
 1. **大規模 pytest ログ**：ノイズの多いテストログがどれだけ圧縮され、Traceback と `FAILED` が残るかを体感できます。
 2. **grep 検索ノイズ**：大量の doc / config ヒットから、関連するソース行だけが残ります。
 3. **エラー繰り返し**：同じセッションで同じエラーを送り続けると、3 回目に Guard v2 の Soft Nudge が返ります。「3 回続けて実行（Nudge を再現）」ボタンで再現でき、連続回数（1/3 → 3/3）とセッションのリセットも行えます。

@@ -106,6 +106,7 @@ class TestOssReleaseHygiene:
                 for path in directory.rglob("*"):
                     if path.is_file() and path.suffix in {
                         ".py",
+                        ".js",
                         ".yaml",
                         ".yml",
                         ".md",

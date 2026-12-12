@@ -334,7 +334,35 @@ function scenarioLabel(key) {
     case "pytest": return t("大規模 pytest ログ（圧縮を体感）");
     case "grep": return t("grep 検索ノイズ（関連行を抽出）");
     case "nudge": return t("エラー繰り返し（Guard v2 Nudge 体感）");
+    case "python_assert": return t("pytest の AssertionError（失敗の詳細）");
+    case "ts_tsc": return t("tsc の型エラー（error TS）");
+    case "ts_jest": return t("jest の失敗（FAIL / Expected）");
+    case "rust_build": return t("cargo build のコンパイルエラー（error[E]）");
+    case "rust_test": return t("cargo test の panic（panicked at）");
+    case "pytest_pass": return t("成功した長い pytest ログ（削除の対比）");
     default: return key;
+  }
+}
+
+const PRIMARY_SCENARIO_KEYS = ["pytest", "grep", "nudge"];
+
+const SCENARIO_GROUP_ORDER = ["python", "typescript", "rust", "grep", "other"];
+
+function scenarioGroup(key) {
+  if (key === "grep") return "grep";
+  if (key.startsWith("ts_")) return "typescript";
+  if (key.startsWith("rust_")) return "rust";
+  if (["pytest", "nudge", "python_assert", "pytest_pass"].includes(key)) return "python";
+  return "other";
+}
+
+function scenarioGroupLabel(group) {
+  switch (group) {
+    case "python": return t("Python");
+    case "typescript": return t("TypeScript");
+    case "rust": return t("Rust");
+    case "grep": return t("grep");
+    default: return t("その他");
   }
 }
 
@@ -399,6 +427,7 @@ export const PlaygroundView = {
     for (const [chipKey, btn] of this.chipButtons || []) {
       btn.classList.toggle("active", chipKey === key);
     }
+    if (this.scenarioSel) this.scenarioSel.value = key;
     this.intentInput.value = sc.intent;
     this.budgetInput.value = String(sc.token_budget);
     this.sourceSel.value = sc.source_type;
@@ -424,6 +453,7 @@ export const PlaygroundView = {
   syncBusyControls() {
     const busy = this.running || this.replaying;
     if (this.runButton) this.runButton.disabled = busy;
+    if (this.scenarioSel) this.scenarioSel.disabled = busy;
     for (const btn of (this.chipButtons || new Map()).values()) btn.disabled = busy;
     if (this.nudgeReplayButton) this.nudgeReplayButton.disabled = busy;
     if (this.nudgeResetButton) this.nudgeResetButton.disabled = busy;
@@ -433,7 +463,7 @@ export const PlaygroundView = {
     const sc = scenario(this.scenarioKey);
     this.chipButtons = new Map();
     const chips = h("div", { class: "chips" },
-      SCENARIOS.map((s) => {
+      SCENARIOS.filter((s) => PRIMARY_SCENARIO_KEYS.includes(s.key)).map((s) => {
         const btn = h("button", {
           type: "button",
           class: `chip ${this.scenarioKey === s.key ? "active" : ""}`,
@@ -448,6 +478,28 @@ export const PlaygroundView = {
         return btn;
       }),
     );
+
+    const grouped = new Map();
+    for (const s of SCENARIOS) {
+      const group = scenarioGroup(s.key);
+      if (!grouped.has(group)) grouped.set(group, []);
+      grouped.get(group).push(s);
+    }
+    this.scenarioSel = h("select", {
+      name: "scenario",
+      onchange: () => {
+        if (this.running || this.replaying) return;
+        this.applyScenario(this.scenarioSel.value);
+        this.runCompression(ctx);
+      },
+    },
+      SCENARIO_GROUP_ORDER
+        .filter((group) => (grouped.get(group) || []).length > 0)
+        .map((group) => h("optgroup", { label: scenarioGroupLabel(group) },
+          grouped.get(group).map((s) => h("option", {
+            value: s.key,
+            selected: s.key === this.scenarioKey,
+          }, scenarioLabel(s.key))))));
 
     this.intentInput = h("input", { name: "intent", value: sc.intent });
     this.budgetInput = h("input", { name: "token_budget", type: "number", min: 1, value: sc.token_budget });
@@ -469,6 +521,9 @@ export const PlaygroundView = {
     const panelNode = panel(t("Post-Tool 圧縮 & Guard v2（主軸・推奨）"), t("シナリオを選んで 1 クリック実行"),
       tabs,
       chips,
+      h("div", { class: "row", style: "margin-bottom:10px" },
+        h("label", { class: "field", style: "flex:2 1 320px" }, t("見本ログ（言語別）"), this.scenarioSel),
+      ),
       h("div", { class: "row", style: "margin-bottom:10px" },
         h("label", { class: "field", style: "flex:3 1 280px" }, t("タスクの意図 (intent)"), this.intentInput),
         h("label", { class: "field", style: "flex:1 1 110px" }, t("トークン予算"), this.budgetInput),
@@ -1118,6 +1173,7 @@ export const ModelsView = {
     this.busySwitch = false;
     this.switchTarget = null;
     this.switchStarted = null;
+    this.updateElapsed = null;
   },
 
   refresh(ctx) {
@@ -1188,10 +1244,14 @@ export const ModelsView = {
       busyPulling: [...this.busyPulling].sort(),
       activePulls: activePulls.map(({ row, job }) => `${row.id}:${job.id}:${job.state}`),
     });
-    if (sig === this.renderSig) return;
+    if (sig === this.renderSig) {
+      if (this.updateElapsed) this.updateElapsed();
+      return;
+    }
     this.renderSig = sig;
     const focus = captureFocus(this.root);
 
+    const elapsedBanners = [];
     const banners = [];
     if (store.serving?.switch?.status === "error") {
       banners.push(h("div", { class: "alert warn", style: "border-color:var(--err);color:var(--err)" },
@@ -1205,15 +1265,34 @@ export const ModelsView = {
         t("学習系ジョブが実行中です。同一マシンでの推論は GPU を奪い合うため遅くなる可能性があります。")));
     }
     if (switching) {
-      banners.push(h("div", { class: "alert warn" },
-        t("切替中: {target}（{d}）", { target: switchTarget ?? "heuristic", d: fmtDuration(switchStarted) })));
+      const target = switchTarget ?? "heuristic";
+      const banner = h("div", { class: "alert warn" });
+      const label = document.createTextNode("");
+      banner.append(label);
+      const update = () => {
+        label.nodeValue = t("切替中: {target}（{d}）", {
+          target, d: fmtDuration(switchStarted),
+        });
+      };
+      update();
+      elapsedBanners.push(update);
+      banners.push(banner);
     }
     for (const { row, job } of activePulls) {
-      banners.push(h("div", { class: "alert warn" },
-        t("Pull 中: {name}（{d}）", { name: row.name, d: fmtDuration(job.started_at) }),
-        " ",
-        h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る"))));
+      const banner = h("div", { class: "alert warn" });
+      const label = document.createTextNode("");
+      const link = h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る"));
+      const update = () => {
+        label.nodeValue = t("Pull 中: {name}（{d}）", {
+          name: row.name, d: fmtDuration(job.started_at),
+        });
+      };
+      update();
+      replace(banner, label, " ", link);
+      elapsedBanners.push(update);
+      banners.push(banner);
     }
+    this.updateElapsed = () => { for (const update of elapsedBanners) update(); };
 
     const backendSel = h("select", { name: "backend", style: "width:auto" },
       ["auto", "mlx", "torch"].map((v) => h("option", { value: v, selected: this.backend === v }, v)));
