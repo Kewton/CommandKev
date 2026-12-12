@@ -365,8 +365,10 @@ def test_models_updates_elapsed_banners_without_a_signature_redraw() -> None:
     assert "this.updateElapsed = () => {" in views
     assert "fmtDuration(switchStarted)" in views
     assert "fmtDuration(job.started_at)" in views
-    # Only the banner text is rebuilt; the table and selects are untouched.
-    assert "const update = () => replace(banner," in views
+    # Only the banner text node is updated; the link and selects are untouched.
+    assert "label.nodeValue = t(" in views
+    assert 'const link = h("a"' in views
+    assert 'replace(banner, label, " ", link);' in views
     assert "this.renderSig = sig;" in views
     # References are released when the view unmounts.
     assert "this.updateElapsed = null;" in views

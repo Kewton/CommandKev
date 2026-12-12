@@ -8,6 +8,7 @@ from commandkev.chunkers import (
     contains_protected_marker,
     estimate_tokens,
 )
+from commandkev.chunkers.test_log import strip_ansi
 
 
 class TestTestLogChunker:
@@ -211,6 +212,96 @@ class TestTestLogChunker:
         assert "const n = 1" in first.text
         second = next(s for s in spans if s.text.startswith("\x1b[1msrc/app.ts:3:12"))
         assert second.protected
+
+    def test_colored_jest_badge_after_many_passes_keeps_fail_details(self) -> None:
+        pass_line = "\x1b[42m\x1b[30m PASS \x1b[49m\x1b[39m src/features/f.test.ts"
+        fail_line = "\x1b[41m\x1b[30m FAIL \x1b[49m\x1b[39m src/services/sum.test.ts"
+        raw = "\n".join(
+            [pass_line] * 39
+            + [
+                fail_line,
+                "  ● sum › adds two numbers",
+                "",
+                "    expect(received).toBe(expected) // Object.is equality",
+                "",
+                "    Expected: 5",
+                "    Received: 4",
+            ]
+        )
+        spans = chunk_test_log(raw)
+        pass_spans = [s for s in spans if "\x1b[42m" in s.text]
+        assert len(pass_spans) == 39
+        assert all(not s.protected for s in pass_spans)
+        fail = next(s for s in spans if "\x1b[41m" in s.text)
+        assert fail.protected
+        assert fail.text.splitlines()[0] == fail_line
+        assert "PASS" not in fail.text
+        assert "Expected: 5" in fail.text and "Received: 4" in fail.text
+
+    def test_colored_vitest_badge_is_a_boundary_and_protected(self) -> None:
+        pass_line = "\x1b[7m PASS \x1b[27m src/a.test.ts"
+        fail_line = "\x1b[41m\x1b[30m FAIL \x1b[49m\x1b[39m src/sum.test.ts > adds numbers"
+        raw = "\n".join([pass_line, fail_line, "\x1b[31mAssertionError\x1b[0m: expected 5 to be 4"])
+        spans = chunk_test_log(raw)
+        passed = next(s for s in spans if "src/a.test.ts" in s.text)
+        assert not passed.protected
+        failed = next(s for s in spans if "src/sum.test.ts" in s.text)
+        assert failed.protected
+        assert failed.text.splitlines()[0] == fail_line
+        assert "AssertionError: expected 5 to be 4" in strip_ansi(failed.text)
+
+    def test_colored_cargo_test_failed_is_protected_and_ok_is_not(self) -> None:
+        ok_line = "\x1b[32mtest tests::adds ... ok\x1b[0m"
+        failed_line = "\x1b[31mtest tests::handles ... FAILED\x1b[0m"
+        result_line = "\x1b[31mtest result: FAILED. 1 passed; 1 failed\x1b[0m"
+        raw = "\n".join(
+            [
+                "   Running unittests src/lib.rs",
+                ok_line,
+                failed_line,
+                "",
+                "failures:",
+                "",
+                "---- tests::handles stdout ----",
+                "thread 'tests::handles' panicked at src/lib.rs:1:1:",
+                "boom",
+                "",
+                result_line,
+            ]
+        )
+        assert contains_protected_marker(failed_line)
+        assert contains_protected_marker(result_line)
+        assert not contains_protected_marker(ok_line)
+
+        spans = chunk_test_log(raw)
+        passed = next(s for s in spans if "test tests::adds ... ok" in s.text)
+        assert not passed.protected
+        failed = next(s for s in spans if "test tests::handles ... FAILED" in s.text)
+        assert failed.protected
+        result = next(s for s in spans if "test result: FAILED" in s.text)
+        assert result.protected
+
+    def test_colored_tsc_with_color_between_error_and_ts_code(self) -> None:
+        line = "src/app.ts(3,12): \x1b[31merror\x1b[0m\x1b[31mTS2322\x1b[0m: bad"
+        assert contains_protected_marker(line)
+        spans = chunk_test_log("\n".join([line, "    3   const n = 1;"]))
+        first = next(s for s in spans if "error" in s.text)
+        assert first.protected
+        assert "const n = 1" in first.text
+
+    def test_panic_after_39_stdout_lines_keeps_the_message(self) -> None:
+        lines = ["---- tests::x stdout ----"]
+        lines += [f"stdout line {i}" for i in range(39)]
+        lines += [
+            "\x1b[31mthread 'tests::x' (42) panicked at src/lib.rs:5:5:\x1b[0m",
+            "boom message",
+        ]
+        spans = chunk_test_log("\n".join(lines))
+        panic = next(s for s in spans if "panicked at" in s.text)
+        assert panic.protected
+        assert panic.text.splitlines()[0].startswith("\x1b[31mthread 'tests::x' (42) panicked at")
+        assert "boom message" in panic.text
+        assert not any("stdout line" in s.text for s in spans if s.protected)
 
     def test_python_pytest_chunking_is_stable(self) -> None:
         raw = "\n".join(

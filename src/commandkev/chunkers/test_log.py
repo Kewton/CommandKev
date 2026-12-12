@@ -23,27 +23,34 @@ _LEGACY_SECTION_BOUNDARY_RE = re.compile(
 )
 
 # TypeScript / Rust / jest patterns, matched after stripping ANSI color codes.
+_FILE_TOKEN = r"(?=\S*(?:/|\.[A-Za-z0-9]{1,6}\b))"
+
 _NEW_PROTECTED_RE = re.compile(
-    r"(?:error TS\d+"
+    r"(?:error[ \t]*TS\d+"
     r"|error\[E\d+\]"
     r"|^error:"
     r"|panicked at\b"
-    # jest / vitest FAIL, including vitest's indented form. Only protect when a
-    # file-like token follows so a prose sentence starting with FAIL is ignored.
-    r"|^[ \t]*FAIL[ \t]+(?=\S*(?:/|\.[A-Za-z0-9]{1,6}\b)))",
+    # jest / vitest FAIL (including the indented colored badge form). Only
+    # protect when a file-like token follows so prose starting with FAIL is ignored.
+    rf"|^[ \t]*FAIL[ \t]+{_FILE_TOKEN}"
+    # Colored cargo test lines have no word boundary before FAILED (the ANSI
+    # reset code ends in "m"), so match these shapes explicitly.
+    r"|^test[ \t]+.*\.\.\.[ \t]+FAILED[ \t]*$"
+    r"|^test result:[ \t]*FAILED)",
     re.MULTILINE,
 )
 
 _NEW_SECTION_BOUNDARY_RE = re.compile(
     r"^(?:"
-    r"\S+\(\d+,\d+\):\s*error TS\d+"  # tsc: path(line,col): error TS...
-    r"|\S+:\d+:\d+\s+-\s+error TS\d+"  # tsc: path:line:col - error TS...
-    r"|(?:PASS|FAIL)[ \t]+\S+"  # jest / vitest summary at column 0
+    r"\S+\(\d+,\d+\):\s*error[ \t]*TS\d+"  # tsc: path(line,col): error TS...
+    r"|\S+:\d+:\d+\s+-\s+error[ \t]*TS\d+"  # tsc: path:line:col - error TS...
+    # jest / vitest badge lines, including their leading space after ANSI stripping
+    rf"|[ \t]*(?:PASS|FAIL)[ \t]+{_FILE_TOKEN}"
     r"|\s*Compiling\b"  # cargo progress lines are indented
     r"|warning(?::|\[)"  # cargo warning at column 0
     r"|error(?:\[E\d+\]|:)"  # cargo error at column 0
     r"|thread '[^']*' (?:\(\d+\) )?panicked at\b"  # Rust panic header
-    r"|test\s+.*\.\.\.\s+(?:ok|FAILED|ignored)$"
+    r"|test[ \t]+.*\.\.\.[ \t]+(?:ok|FAILED|ignored)[ \t]*$"
     r"|----\s+.*\s+stdout\s+----$"
     r"|test result:)",
 )

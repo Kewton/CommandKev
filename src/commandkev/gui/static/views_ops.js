@@ -1267,20 +1267,28 @@ export const ModelsView = {
     if (switching) {
       const target = switchTarget ?? "heuristic";
       const banner = h("div", { class: "alert warn" });
-      const update = () => replace(banner, t("切替中: {target}（{d}）", {
-        target, d: fmtDuration(switchStarted),
-      }));
+      const label = document.createTextNode("");
+      banner.append(label);
+      const update = () => {
+        label.nodeValue = t("切替中: {target}（{d}）", {
+          target, d: fmtDuration(switchStarted),
+        });
+      };
       update();
       elapsedBanners.push(update);
       banners.push(banner);
     }
     for (const { row, job } of activePulls) {
       const banner = h("div", { class: "alert warn" });
-      const update = () => replace(banner,
-        t("Pull 中: {name}（{d}）", { name: row.name, d: fmtDuration(job.started_at) }),
-        " ",
-        h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る")));
+      const label = document.createTextNode("");
+      const link = h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る"));
+      const update = () => {
+        label.nodeValue = t("Pull 中: {name}（{d}）", {
+          name: row.name, d: fmtDuration(job.started_at),
+        });
+      };
       update();
+      replace(banner, label, " ", link);
       elapsedBanners.push(update);
       banners.push(banner);
     }
