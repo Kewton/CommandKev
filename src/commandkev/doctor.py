@@ -518,8 +518,17 @@ def register_subparser(subparsers: Any, common: argparse.ArgumentParser) -> argp
             "port and the Claude Code hook. Network probes require --online."
         ),
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help="Host to probe for a server")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Port to probe")
+    parser.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help="Host to probe for a server (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help="Port to probe (default: %(default)s)",
+    )
     parser.add_argument(
         "--online",
         action="store_true",
