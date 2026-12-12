@@ -88,7 +88,7 @@ The CLI from step 1 lives in its own `uv tool` environment. To import `KevClient
 
 For a production agent, start in `--mode shadow` (log only, no compression or nudges; run `kev down` first if the server is already running, then `kev up --preset qwen3-0.6b --mode shadow`) and review `/v1/kev/metrics` before switching to `--mode active`: [Shadow Mode → active](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md#6-operations). The repository-bundled sample loop is [`examples/agent_loop.py`](https://github.com/Kewton/CommandKev/blob/main/examples/agent_loop.py) (it is not part of the PyPI package).
 
-The same API over HTTP, with the original `score_spans` payload:
+The same API over HTTP:
 
 ```bash
 curl -s http://127.0.0.1:8081/v1/kev/health
