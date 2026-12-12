@@ -1,9 +1,13 @@
-"""Startup `AgentTraceRecord` samples: determinism, multilingual coverage and training."""
+"""Startup `AgentTraceRecord` samples: determinism, realism, splits and CLI output."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,14 +15,15 @@ import pytest
 from commandkev.cli import main as cli_main
 from commandkev.config import load_train_config
 from commandkev.data import (
-    LANGUAGES,
     extract_from_traces,
     generate_sample_traces,
     generate_synthetic_traces,
+    parse_git_diff_targets,
     split_by_group,
     traces_to_json,
     traces_to_jsonl,
 )
+from commandkev.data.samples import LANGUAGES
 from commandkev.schemas import AgentTraceRecord
 from commandkev.train import train_model
 
@@ -26,6 +31,57 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 _LOCAL_ABS_PATH_RE = re.compile(
     r"(?:/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users\\)"
 )
+_HUNK_RE = re.compile(r"^@@ -(\d+),(\d+) \+(\d+),(\d+) @@", re.MULTILINE)
+_SYNTHETIC_24_SEED42_SHA256 = "ceb6396bddbb14a00c7b92d6dbd06c780d74db629af7547cf276eb986dfaba26"
+
+
+def _diff_path_and_hunk(diff: str) -> tuple[str, int, int]:
+    path_match = re.search(r"^\+\+\+ b/(.+)$", diff, re.MULTILINE)
+    assert path_match is not None, diff
+    hunk = _HUNK_RE.search(diff)
+    assert hunk is not None, diff
+    return path_match.group(1), int(hunk.group(3)), int(hunk.group(4))
+
+
+def _hunk_counts(diff: str) -> tuple[int, int, int, int, int, int]:
+    lines = diff.splitlines()
+    header_index = next((index for index, line in enumerate(lines) if _HUNK_RE.match(line)), None)
+    assert header_index is not None, diff
+    hunk = _HUNK_RE.match(lines[header_index])
+    assert hunk is not None, diff
+    old = new = 0
+    for line in lines[header_index + 1 :]:
+        if line.startswith("diff --git"):
+            break
+        if not line or line.startswith("\\"):
+            continue
+        if line.startswith(" "):
+            old += 1
+            new += 1
+        elif line.startswith("-"):
+            old += 1
+        elif line.startswith("+"):
+            new += 1
+    return int(hunk.group(1)), int(hunk.group(2)), int(hunk.group(3)), int(hunk.group(4)), old, new
+
+
+def _grep_line_numbers(grep: str, path: str) -> set[int]:
+    pattern = re.compile(rf"^{re.escape(path)}:(\d+):", re.MULTILINE)
+    return {int(value) for value in pattern.findall(grep)}
+
+
+def _error_line(log: str, path: str) -> int:
+    patterns = (
+        rf"{re.escape(path)}:(\d+):",
+        rf"{re.escape(path)}\((\d+),",
+        rf"--> {re.escape(path)}:(\d+):",
+        rf"{re.escape(path)}:(\d+):\d+",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, log)
+        if match is not None:
+            return int(match.group(1))
+    raise AssertionError(f"no {path}:LINE reference in log:\n{log}")
 
 
 class TestSampleGeneration:
@@ -58,14 +114,101 @@ class TestSampleGeneration:
         with pytest.raises(ValueError):
             generate_sample_traces(0)
 
-    def test_existing_synthetic_generator_is_unchanged(self) -> None:
-        traces = generate_synthetic_traces(num_tasks=4, seed=42)
-        assert [trace.task_id for trace in traces] == [
-            "task-0000",
-            "task-0001",
-            "task-0002",
-            "task-0003",
-        ]
+    def test_synthetic_generator_matches_main_output_hash(self) -> None:
+        payload = json.dumps(
+            [
+                trace.model_dump(mode="json")
+                for trace in generate_synthetic_traces(num_tasks=24, seed=42)
+            ],
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        assert hashlib.sha256(payload.encode("utf-8")).hexdigest() == _SYNTHETIC_24_SEED42_SHA256
+
+    def test_each_log_has_enough_noise(self) -> None:
+        for trace in generate_sample_traces(9):
+            log = trace.tool_outputs[0].text
+            assert len(log.splitlines()) >= 20, (trace.task_id, len(log.splitlines()))
+
+    def test_rust_tasks_are_either_compile_error_or_test_failure(self) -> None:
+        kinds = {"compile": 0, "test": 0}
+        for trace in generate_sample_traces(9):
+            if trace.language != "rust":
+                continue
+            log = trace.tool_outputs[0].text
+            has_compile = "error[E" in log
+            has_test = "test result:" in log
+            assert has_compile != has_test, trace.task_id
+            if has_compile:
+                kinds["compile"] += 1
+                assert "Running " not in log
+                assert "panicked at" not in log
+                assert trace.actions[0].action.endswith("--no-run")
+            else:
+                kinds["test"] += 1
+                assert "Running " in log
+                assert "panicked at" in log
+                assert "error[E" not in log
+                assert "--no-run" not in trace.actions[0].action
+        assert kinds["compile"] >= 1 and kinds["test"] >= 1
+
+    def test_typescript_compile_and_test_logs_stay_distinct(self) -> None:
+        for trace in generate_sample_traces(9):
+            if trace.language != "typescript":
+                continue
+            log = trace.tool_outputs[0].text
+            if "error TS" in log:
+                assert "Test Files" not in log
+                assert "tsc" in trace.actions[0].action
+            else:
+                assert "Test Files" in log
+                assert "vitest" in trace.actions[0].action
+
+    def test_log_line_order_is_realistic(self) -> None:
+        for trace in generate_sample_traces(9):
+            log = trace.tool_outputs[0].text
+            if trace.language == "python":
+                assert log.index("test session starts") < log.index("collected 9 items")
+                assert log.index("collected 9 items") < log.index("FAILED")
+                assert log.index("FAILURES") < log.index("short test summary info")
+                assert log.index("short test summary info") < log.index("1 failed, 8 passed")
+            elif trace.language == "typescript":
+                if "error TS" in log:
+                    assert log.index("error TS") < log.index("Found 1 error")
+                else:
+                    assert log.index("RUN  v") < log.index("PASS ")
+                    assert log.index("FAIL ") < log.index("Test Files")
+                    assert log.index("Test Files") < log.index("Tests ")
+            else:
+                if "error[E" in log:
+                    assert log.index("Compiling ") < log.index("error[E")
+                    assert log.index("error[E") < log.index("error: could not compile")
+                else:
+                    assert log.index("Compiling ") < log.index("Finished ")
+                    assert log.index("Finished ") < log.index("Running ")
+                    assert log.index("Running ") < log.index("running 9 tests")
+                    assert log.index("running 9 tests") < log.index("FAILED")
+                    assert log.index("FAILED") < log.index("panicked at")
+                    assert log.index("panicked at") < log.index("test result:")
+
+    def test_diffs_match_hunk_counts_and_language_syntax(self) -> None:
+        for trace in generate_sample_traces(9):
+            old_start, old_count, new_start, new_count, actual_old, actual_new = _hunk_counts(
+                trace.git_diff
+            )
+            assert actual_old == old_count, trace.task_id
+            assert actual_new == new_count, trace.task_id
+            assert old_start > 0 and new_start > 0
+            if trace.language in {"typescript", "rust"}:
+                assert not re.search(r"^\s*[+-].*\bdef\b", trace.git_diff, re.MULTILINE)
+                assert "payload is None" not in trace.git_diff
+
+    def test_error_line_matches_grep_and_diff(self) -> None:
+        for trace in generate_sample_traces(9):
+            path, new_start, new_count = _diff_path_and_hunk(trace.git_diff)
+            line = _error_line(trace.tool_outputs[0].text, path)
+            assert line in _grep_line_numbers(trace.tool_outputs[1].text, path), trace.task_id
+            assert new_start <= line < new_start + new_count, (trace.task_id, line, new_start)
 
 
 class TestExtractionAndTraining:
@@ -81,6 +224,41 @@ class TestExtractionAndTraining:
                 for label in example.labels
             }
             assert labels == {0.0, 1.0}, language
+
+    def test_noise_only_spans_are_negative(self) -> None:
+        traces = generate_sample_traces(9)
+        span_examples, _ = extract_from_traces(traces)
+        by_task = {trace.task_id: trace for trace in traces}
+        noise_counts = {language: 0 for language in LANGUAGES}
+        for example in span_examples:
+            trace = by_task[example.task_id]
+            files, symbols = parse_git_diff_targets(trace.git_diff)
+            for span, label in zip(example.spans, example.labels, strict=True):
+                text = span.text.lower()
+                target = any(path.lower() in text for path in files) or any(
+                    re.search(rf"\b{re.escape(symbol)}\b", span.text) for symbol in symbols
+                )
+                if span.protected or target:
+                    continue
+                noise_counts[trace.language] += 1
+                assert label == 0.0, (trace.task_id, span.text[:80])
+        assert all(count > 0 for count in noise_counts.values()), noise_counts
+
+    def test_guard_four_shapes_have_expected_labels(self) -> None:
+        traces = generate_sample_traces(9)
+        _, guard_examples = extract_from_traces(traces)
+        by_task: dict[str, list[tuple[float, float]]] = {}
+        for example in guard_examples:
+            by_task.setdefault(example.task_id, []).append(
+                (example.repeat_failure_label, example.scope_drift_label)
+            )
+        for trace in traces:
+            assert by_task[trace.task_id] == [
+                (0.0, 0.0),
+                (1.0, 0.0),
+                (0.0, 1.0),
+                (0.0, 0.0),
+            ], trace.task_id
 
     def test_each_language_yields_repeat_failure_and_scope_drift(self) -> None:
         traces = generate_sample_traces(9)
@@ -131,6 +309,14 @@ class TestExtractionAndTraining:
         assert Path(result.weights_path).is_file(), result.weights_path
 
 
+class TestDataPackageExports:
+    def test_only_functions_are_exported_from_commandkev_data(self) -> None:
+        import commandkev.data as data
+
+        assert {"generate_sample_traces", "traces_to_json", "traces_to_jsonl"} <= set(data.__all__)
+        assert not {"DEFAULT_NUM_TASKS", "DEFAULT_SEED", "LANGUAGES"} & set(data.__all__)
+
+
 class TestSampleTracesCli:
     def test_stdout_is_pure_jsonl(self, capsys: pytest.CaptureFixture[str]) -> None:
         assert cli_main(["sample-traces"]) == 0
@@ -173,15 +359,72 @@ class TestSampleTracesCli:
         assert {item["language"] for item in payload} == set(LANGUAGES)
         assert traces_to_json(generate_sample_traces(1, seed=42)).startswith("[")
 
-    def test_json_without_out_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_out_with_json_and_result_json(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        target = tmp_path / "sample.json"
+        result_path = tmp_path / "result.json"
+        rc = cli_main(
+            [
+                "sample-traces",
+                "--out",
+                str(target),
+                "--format",
+                "json",
+                "--json",
+                "--num-tasks",
+                "2",
+                "--result-json",
+                str(result_path),
+            ]
+        )
+        assert rc == 0
+        summary = json.loads(capsys.readouterr().out)
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        assert isinstance(payload, list) and len(payload) == 2
+        assert payload[0]["source"] == "sample"
+        assert summary["format"] == "json"
+        assert json.loads(result_path.read_text(encoding="utf-8")) == summary
+
+    def test_json_without_out_exits_two_without_stdout(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         assert cli_main(["sample-traces", "--json"]) == 2
         captured = capsys.readouterr()
+        assert captured.out == ""
         assert captured.err
         assert "--out" in captured.err
 
-    def test_num_tasks_zero_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
-        assert cli_main(["sample-traces", "--num-tasks", "0"]) == 2
-        assert "--num-tasks" in capsys.readouterr().err
+    @pytest.mark.parametrize("num_tasks", ["0", "101"])
+    def test_out_of_range_num_tasks_exits_two_without_stdout(
+        self, num_tasks: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert cli_main(["sample-traces", "--num-tasks", num_tasks]) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "--num-tasks" in captured.err
+
+    def test_argument_error_still_writes_result_json(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result_path = tmp_path / "error.json"
+        assert (
+            cli_main(
+                [
+                    "sample-traces",
+                    "--num-tasks",
+                    "101",
+                    "--result-json",
+                    str(result_path),
+                ]
+            )
+            == 2
+        )
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        summary = json.loads(result_path.read_text(encoding="utf-8"))
+        assert summary["command"] == "sample-traces"
+        assert "error" in summary
 
     def test_cli_output_can_be_extracted(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -195,3 +438,23 @@ class TestSampleTracesCli:
         assert summary["traces"] == 9
         assert summary["span_train"] > 0 and summary["span_val"] > 0
         assert summary["guard_train"] > 0 and summary["guard_val"] > 0
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"{shlex.quote(sys.executable)} -m commandkev.cli sample-traces",
+            f"{shlex.quote(sys.executable)} "
+            f"{shlex.quote(str(REPO_ROOT / 'examples' / 'sample_traces.py'))}",
+        ],
+    )
+    def test_closed_pipe_does_not_print_a_traceback(self, command: str) -> None:
+        result = subprocess.run(
+            ["sh", "-c", f"{command} | head -n 1"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert "Traceback" not in result.stderr, result.stderr
+        assert "BrokenPipeError" not in result.stderr, result.stderr
+        assert len(result.stdout.splitlines()) == 1

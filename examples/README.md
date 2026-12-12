@@ -46,7 +46,7 @@ with sample data** uploads it in one click.
 ### Three ways to get data
 
 1. **Sample / synthetic** — try the pipeline first: `kev sample-traces` (this page), the GUI
-   buttons, or `kev extract --synthetic 24`.
+   buttons, or `kev extract --synthetic 24 --out-dir artifacts/datasets/synthetic`.
 2. **Public SWE corpus** — practical training: `kev corpus build --out-dir ... --public-swe-resolved 50`.
 3. **`git replay`** — adapt to your own repository: `kev corpus build --out-dir ... --replay-repo lang:name:path:count`.
 

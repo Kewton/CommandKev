@@ -46,11 +46,6 @@ from .public_swe import (
     verify_open_dataset_license,
 )
 from .samples import (
-    DEFAULT_NUM_TASKS,
-    DEFAULT_SEED,
-    LANGUAGES,
-    MAX_NUM_TASKS,
-    MIN_NUM_TASKS,
     generate_sample_traces,
     traces_to_json,
     traces_to_jsonl,
@@ -71,14 +66,9 @@ from .sanitizer import (
 __all__ = [
     "ALLOWED_OPEN_LICENSES",
     "BackboneFeatureCache",
-    "DEFAULT_NUM_TASKS",
-    "DEFAULT_SEED",
     "DataContaminationError",
     "GitReplayResult",
     "GitReplayStats",
-    "LANGUAGES",
-    "MAX_NUM_TASKS",
-    "MIN_NUM_TASKS",
     "PublicSweImportResult",
     "PublicSweImportStats",
     "RepoReplaySpec",

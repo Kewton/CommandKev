@@ -14,19 +14,13 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from commandkev.data import (
-    DEFAULT_NUM_TASKS,
-    DEFAULT_SEED,
-    LANGUAGES,
-    MAX_NUM_TASKS,
-    generate_sample_traces,
-    traces_to_json,
-    traces_to_jsonl,
-)
+from commandkev.data import generate_sample_traces, traces_to_json, traces_to_jsonl
+from commandkev.data.samples import DEFAULT_NUM_TASKS, DEFAULT_SEED, LANGUAGES, MAX_NUM_TASKS
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,7 +34,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--out",
         default=None,
-        help="Write the sample file here (default: stdout, JSONL only)",
+        help=(
+            "Write the sample file here. When omitted, the sample is written to stdout: "
+            "JSONL by default, or a JSON array with --format json"
+        ),
     )
     parser.add_argument(
         "--num-tasks",
@@ -63,6 +60,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _silence_broken_pipe() -> None:
+    """Redirect stdout to devnull so interpreter shutdown cannot print a traceback."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except OSError:
+        pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.num_tasks < 1 or args.num_tasks > MAX_NUM_TASKS:
@@ -73,22 +80,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     traces = generate_sample_traces(args.num_tasks, seed=args.seed)
+    present = {trace.language for trace in traces}
+    languages = [language for language in LANGUAGES if language in present]
     payload = traces_to_jsonl(traces) if args.format == "jsonl" else f"{traces_to_json(traces)}\n"
 
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(payload, encoding="utf-8")
-        print(f"Wrote {len(traces)} sample traces ({', '.join(LANGUAGES)}) to {out}")
+        print(f"Wrote {len(traces)} sample traces ({', '.join(languages)}) to {out}")
         print(f"Next: uv run kev extract --traces {out} --out-dir artifacts/datasets/sample")
         return 0
 
     print(
-        f"{len(traces)} sample traces ({', '.join(LANGUAGES)}) -> stdout as {args.format}",
+        f"{len(traces)} sample traces ({', '.join(languages)}) -> stdout as {args.format}",
         file=sys.stderr,
     )
-    print("Pipe it into kev extract --traces <file>, or pass --out to save it.", file=sys.stderr)
-    sys.stdout.write(payload)
+    print(
+        "Redirect this to a file, then pass that file to "
+        "`kev extract --traces <file> --out-dir <dir>`.",
+        file=sys.stderr,
+    )
+    try:
+        sys.stdout.write(payload)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _silence_broken_pipe()
     return 0
 
 

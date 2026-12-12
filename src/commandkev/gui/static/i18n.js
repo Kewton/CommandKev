@@ -342,6 +342,7 @@ const EN = {
     "Download Python / TypeScript / Rust sample traces (three each) and upload them as-is to try extraction.",
   "サンプル JSONL をダウンロード": "Download sample JSONL",
   "サンプルデータで今すぐ試す": "Try now with sample data",
+  "サンプルを準備中…": "Preparing sample…",
   "AgentTraceRecord の最小例": "Minimal AgentTraceRecord example",
   "サンプル JSON": "Sample JSON",
   "サンプルデータをアップロードしました。抽出ジョブを開始します":

@@ -113,7 +113,7 @@ export const DataView = {
     this.list = null;
     this.createPanel = null;
     this.sampleButton = null;
-    this.sampleBusy = false;
+    // Keep sampleBusy: an in-flight upload must stay locked after leaving and coming back.
   },
 
   refresh(ctx) {
@@ -162,8 +162,8 @@ export const DataView = {
         h("label", { class: "field" }, t("分割キー"), h("select", { name: "group_key" }, h("option", {}, "task_id"), h("option", {}, "repo"))),
       ),
       h("p", { class: "note" }, t("サンプルトレース（Python / TypeScript / Rust 各 3 件）をダウンロードし、そのままアップロードして抽出まで試せます。")),
-      h("div", { class: "row", style: "align-items:center" },
-        h("a", { class: "button", href: "/ui/api/datasets/sample-traces", download: "commandkev_sample_traces.jsonl" }, t("サンプル JSONL をダウンロード")),
+      h("div", { class: "row", style: "align-items:center;margin-bottom:8px" },
+        h("a", { href: "/ui/api/datasets/sample-traces", download: "commandkev_sample_traces.jsonl" }, t("サンプル JSONL をダウンロード")),
         this.sampleButton = h("button", { type: "button", class: "small", onclick: () => this.trySample(ctx) }, t("サンプルデータで今すぐ試す")),
       ),
       h("label", { class: "field" }, t("トレース JSONL（AgentTraceRecord）"), fileField(h("input", { name: "file", type: "file", accept: ".jsonl,.ndjson,application/x-ndjson", required: true }))),
@@ -199,6 +199,15 @@ export const DataView = {
         [t("公開 SWE コーパス"), corpus],
       ]),
     );
+    this.syncSampleButton();
+  },
+
+  syncSampleButton() {
+    if (!this.sampleButton) return;
+    this.sampleButton.disabled = this.sampleBusy;
+    this.sampleButton.textContent = this.sampleBusy
+      ? t("サンプルを準備中…")
+      : t("サンプルデータで今すぐ試す");
   },
 
   excludeList(v) {
@@ -243,7 +252,7 @@ export const DataView = {
   async trySample(ctx) {
     if (this.sampleBusy) return;
     this.sampleBusy = true;
-    if (this.sampleButton) this.sampleButton.disabled = true;
+    this.syncSampleButton();
     try {
       const text = await guarded(() => api("GET", "/datasets/sample-traces", undefined, { raw: true }));
       if (!text) return;
@@ -252,10 +261,14 @@ export const DataView = {
       const job = await guarded(() => api("POST", `/datasets/${encodeURIComponent(name)}/traces?${q}`, text, {
         headers: { "content-type": "application/x-ndjson" },
       }), t("サンプルデータをアップロードしました。抽出ジョブを開始します"));
-      if (job) { this.createVisible = false; if (this.createPanel) this.createPanel.hidden = true; await ctx.refresh(); }
+      if (job) {
+        this.createVisible = false;
+        if (this.createPanel) this.createPanel.hidden = true;
+        if (this.root) await ctx.refresh();
+      }
     } finally {
       this.sampleBusy = false;
-      if (this.sampleButton && this.sampleButton.isConnected) this.sampleButton.disabled = false;
+      this.syncSampleButton();
     }
   },
 

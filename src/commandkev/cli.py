@@ -1105,6 +1105,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if isinstance(summary, CliResult):
         if getattr(args, "result_json", None):
             _write_result_json(args.result_json, summary.summary)
+        # `kev sample-traces` writes its sample directly for the no-`--out` path and
+        # returns an empty text on argument errors, so stdout must stay untouched.
+        if summary.summary.get("command") == "sample-traces" and summary.text == "":
+            return summary.exit_code
         if getattr(args, "json", False) or summary.text is None:
             print(json.dumps(summary.summary, indent=2, ensure_ascii=False))
         else:
