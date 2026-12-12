@@ -62,7 +62,7 @@ Main options:
 | `--model` | none (heuristic) | Model to serve at startup (a workspace model name or `preset:<name>`) |
 | `--backend` | `auto` | Inference backend for `--model` (`auto` / `mlx` / `torch`) |
 | `--mode` | `active` | `active` or `shadow` (see [section 7](#7-try-inference)) |
-| `--presets-dir` | `./artifacts/presets`, else the `kev pull` cache | Location of read-only presets |
+| `--presets-dir` | none (`./artifacts/presets`, then the `kev pull` cache) | Read-only preset dirs, searched in order: the given dir first, then the `kev pull` cache |
 | `--configs-dir` | `./configs`, else the package-bundled presets | Location of training config presets (YAML) |
 | `--allow-host` | none | Extra accepted `Host` header (repeatable; see [section 10](#10-security-notes)) |
 

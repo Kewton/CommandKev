@@ -210,4 +210,4 @@ def test_gui_passes_cached_preset_dir_even_before_it_exists(
         ["gui", "--workspace", str(tmp_path / "ws2"), "--presets-dir", str(explicit)]
     )
     _build_gui_app(args)
-    assert captured["presets_dirs"] == (Path(explicit),)
+    assert captured["presets_dirs"] == (Path(explicit), cache_dir)

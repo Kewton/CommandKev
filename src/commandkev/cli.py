@@ -339,6 +339,7 @@ def _cmd_pull(args: argparse.Namespace) -> dict[str, Any]:
         ensure_preset(
             name,
             cache_dir=args.cache_dir,
+            local_presets_dir=None if args.cache_dir is not None else "artifacts/presets",
             force=args.force,
         ).as_dict()
         for name in targets
@@ -354,6 +355,20 @@ def _default_dir(explicit: str | None, fallback: str) -> str | None:
     if explicit:
         return explicit
     return fallback if Path(fallback).is_dir() else None
+
+
+def _dedupe_dirs(dirs: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Drop repeated directories, returning `~`-expanded paths in priority order."""
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for directory in dirs:
+        expanded = directory.expanduser()
+        key = expanded.resolve()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(expanded)
+    return tuple(unique)
 
 
 def _bundled_configs_dir() -> Any:
@@ -398,10 +413,14 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
 
     cache_dir = default_presets_cache_dir()
     if args.presets_dir:
-        presets_dirs: tuple[Path, ...] = (Path(args.presets_dir),)
+        # Search the explicit dir first, then the `kev pull` cache, so a Pull done
+        # from the GUI shows up without a restart.
+        presets_dirs: tuple[Path, ...] = _dedupe_dirs((Path(args.presets_dir), cache_dir))
     else:
-        presets_dirs = (Path("artifacts/presets"), cache_dir)
+        presets_dirs = _dedupe_dirs((Path("artifacts/presets"), cache_dir))
     presets_dir = _default_dir(args.presets_dir, "artifacts/presets")
+    if presets_dir is not None:
+        presets_dir = str(Path(presets_dir).expanduser())
     if presets_dir is None and cache_dir.is_dir():
         # Fall back to the `kev pull` / Auto-Pull cache so pulled presets show up in the GUI.
         presets_dir = str(cache_dir)
@@ -766,8 +785,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--presets-dir",
         default=None,
         help=(
-            "Read-only pretrained model presets dir (default ./artifacts/presets if present, "
-            "else the `kev pull` cache ~/.cache/commandkev/presets)"
+            "Read-only pretrained model presets dir. When set it is searched first, then the "
+            "`kev pull` cache (~/.cache/commandkev/presets); when unset, ./artifacts/presets "
+            "then the cache"
         ),
     )
     p_gui.add_argument(

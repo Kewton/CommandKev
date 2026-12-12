@@ -16,7 +16,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from commandkev import presets
+from commandkev.cli import _build_gui_app, build_parser
+from commandkev.cli import main as cli_main
 from commandkev.config import ServeConfig
+from commandkev.gui import app as gui_app
 from commandkev.gui import registry as reg
 from commandkev.gui.app import create_gui_app
 from commandkev.gui.jobs import Job, JobManager
@@ -175,6 +178,39 @@ def _wait_job(client: TestClient, job_id: str, timeout: float = 120.0) -> dict:
             return info
         time.sleep(0.05)
     raise TimeoutError(job_id)
+
+
+def _build_gui_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str
+) -> tuple[object, Workspace]:
+    """Run `kev gui` app construction and return the resolved workspace it passed on."""
+    captured: dict[str, Workspace] = {}
+    original = gui_app.create_gui_app
+
+    def _capture(workspace: Workspace, **kwargs: object) -> object:
+        captured["workspace"] = workspace
+        return original(workspace, **kwargs)
+
+    monkeypatch.setattr(gui_app, "create_gui_app", _capture)
+    args = build_parser().parse_args(
+        [
+            "gui",
+            "--workspace",
+            str(tmp_path / "ws"),
+            "--configs-dir",
+            str(REPO_ROOT / "configs"),
+            *extra,
+        ]
+    )
+    app, _info = _build_gui_app(args)
+    return app, captured["workspace"]
+
+
+def _release_files(spec: presets.PresetSpec) -> dict[str, bytes]:
+    return {
+        f"/{spec.weights_asset}": WEIGHTS_BYTES,
+        f"/{spec.meta_asset}": META_BYTES,
+    }
 
 
 def test_workspace_defaults_presets_dirs_to_single_dir(tmp_path: Path) -> None:
@@ -432,3 +468,169 @@ def test_metrics_endpoint_is_listed_in_gui_api(tmp_path: Path) -> None:
         }
         assert ("GET", "/v1/kev/metrics") in paths
         assert client.get("/v1/kev/metrics").status_code == 200
+
+
+def _pull_subprocess_env(tmp_path: Path, official: presets.PresetSpec) -> dict[str, str]:
+    """Env for the GUI Pull job so its `kev pull` subprocess uses the test catalog."""
+    (tmp_path / "kev_test_cli.py").write_text(_PULL_CLI_MODULE, encoding="utf-8")
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = str(tmp_path) + (os.pathsep + existing if existing else "")
+    env["COMMANDKEV_TEST_PRESET_SPEC"] = json.dumps(dataclasses.asdict(official))
+    return env
+
+
+def test_gui_pull_with_presets_dir_is_recognized_without_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, official
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "cache"))
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+
+    _app, ws = _build_gui_workspace(tmp_path, monkeypatch, "--presets-dir", str(explicit))
+    cache = ws.presets_cache_dir
+    assert cache is not None
+    assert reg.preset_search_dirs(ws) == (explicit.resolve(), cache)
+
+    env = _pull_subprocess_env(tmp_path, official)
+    base_url, server, hits = _start_mock_release_server(_release_files(official))
+    env["COMMANDKEV_RELEASE_BASE_URL"] = base_url
+    jobs = JobManager(ws.jobs_dir, cli_module="kev_test_cli", env=env)
+    try:
+        with TestClient(
+            create_gui_app(ws, job_manager=jobs, allowed_hosts={"testserver"})
+        ) as client:
+            model_id = f"preset:{official.full_id}"
+            assert client.get("/ui/api/official-presets").json()[0]["downloaded"] is False
+
+            response = client.post(f"/ui/api/official-presets/{official.name}/pull")
+            assert response.status_code == 202, response.text
+            job = _wait_job(client, response.json()["id"])
+            logs = client.get(f"/ui/api/jobs/{job['id']}/log", params={"stream": "stderr"}).text
+            assert job["state"] == "succeeded", logs
+            assert hits == [f"/{official.weights_asset}", f"/{official.meta_asset}"]
+
+            target = cache / official.full_id
+            assert (target / "model.safetensors").read_bytes() == WEIGHTS_BYTES
+            row = client.get("/ui/api/official-presets").json()[0]
+            assert row["downloaded"] is True
+            assert row["local_path"] == str(target.resolve())
+            assert model_id in {m["id"] for m in client.get("/ui/api/models").json()}
+            cfg = serve_config_for_model(ws, model_id, ServeConfig(), backend="torch")
+            assert cfg.weights_path == str((target / "model.safetensors").resolve())
+            assert list(explicit.iterdir()) == []
+    finally:
+        server.shutdown()
+
+
+def test_gui_pull_with_presets_dir_saves_to_cache_despite_repo_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, official
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "cache"))
+    local_dir = _write_preset(tmp_path / "artifacts" / "presets", official)
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+
+    _app, ws = _build_gui_workspace(tmp_path, monkeypatch, "--presets-dir", str(explicit))
+    cache = ws.presets_cache_dir
+    assert cache is not None
+
+    env = _pull_subprocess_env(tmp_path, official)
+    base_url, server, hits = _start_mock_release_server(_release_files(official))
+    env["COMMANDKEV_RELEASE_BASE_URL"] = base_url
+    jobs = JobManager(ws.jobs_dir, cli_module="kev_test_cli", env=env)
+    try:
+        with TestClient(
+            create_gui_app(ws, job_manager=jobs, allowed_hosts={"testserver"})
+        ) as client:
+            response = client.post(f"/ui/api/official-presets/{official.name}/pull")
+            assert response.status_code == 202, response.text
+            job = _wait_job(client, response.json()["id"])
+            logs = client.get(f"/ui/api/jobs/{job['id']}/log", params={"stream": "stderr"}).text
+            assert job["state"] == "succeeded", logs
+            # Download (not a no-op reuse of the repo-local copy) happened.
+            assert hits == [f"/{official.weights_asset}", f"/{official.meta_asset}"]
+
+            target = cache / official.full_id
+            assert (target / "model.safetensors").read_bytes() == WEIGHTS_BYTES
+            assert (target / "model.head_meta.json").read_bytes() == META_BYTES
+            assert (local_dir / "model.safetensors").read_bytes() == WEIGHTS_BYTES
+            assert (local_dir / "model.head_meta.json").read_bytes() == META_BYTES
+            assert list(explicit.iterdir()) == []
+            row = client.get("/ui/api/official-presets").json()[0]
+            assert row["downloaded"] is True
+            assert row["local_path"] == str(target.resolve())
+    finally:
+        server.shutdown()
+
+
+def test_gui_presets_dir_wins_over_pull_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, official
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "cache"))
+    explicit = tmp_path / "explicit"
+    cache = tmp_path / "cache" / "presets"
+    _write_preset(explicit, official)
+    _write_preset(cache, official)
+
+    _app, ws = _build_gui_workspace(tmp_path, monkeypatch, "--presets-dir", str(explicit))
+    model_id = f"preset:{official.full_id}"
+    chosen, read_only = reg.resolve_model_dir(ws, model_id)
+    assert chosen == (explicit / official.full_id).resolve()
+    assert read_only is True
+    assert reg.preset_search_dirs(ws) == (explicit.resolve(), cache.resolve())
+    assert [m["id"] for m in reg.list_models(ws)].count(model_id) == 1
+
+
+def test_gui_presets_dir_matching_cache_is_not_duplicated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "cache"))
+    cache = (tmp_path / "cache" / "presets").resolve()
+
+    _app, ws = _build_gui_workspace(tmp_path, monkeypatch, "--presets-dir", str(cache))
+    assert ws.presets_dirs == (cache,)
+    assert reg.preset_search_dirs(ws) == (cache,)
+
+
+def test_gui_presets_dir_expands_tilde_and_dedupes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("COMMANDKEV_CACHE_DIR", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+
+    _app, ws = _build_gui_workspace(
+        tmp_path, monkeypatch, "--presets-dir", "~/.cache/commandkev/presets"
+    )
+    expected = (home / ".cache" / "commandkev" / "presets").resolve()
+    assert ws.presets_dirs == (expected,)
+    assert ws.presets_dir == expected
+    assert reg.preset_search_dirs(ws) == (expected,)
+
+
+def test_pull_without_cache_dir_uses_repo_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], official
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "cache"))
+    local_dir = _write_preset(tmp_path / "artifacts" / "presets", official)
+
+    base_url, server, hits = _start_mock_release_server(_release_files(official))
+    monkeypatch.setenv("COMMANDKEV_RELEASE_BASE_URL", base_url)
+    try:
+        assert cli_main(["pull", official.name]) == 0
+        pulled = json.loads(capsys.readouterr().out)["pulled"][0]
+        assert pulled["downloaded"] is False
+        assert Path(pulled["preset_dir"]).resolve() == local_dir
+        assert hits == []
+        assert not (tmp_path / "cache" / "presets" / official.full_id).exists()
+    finally:
+        server.shutdown()

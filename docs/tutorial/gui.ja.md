@@ -62,7 +62,7 @@ uv run kev gui --model preset:qwen3-0.6b
 | `--model` | なし（ヒューリスティック） | 起動時に推論で使うモデル（ワークスペースのモデル名、または `preset:<名前>`） |
 | `--backend` | `auto` | `--model` の推論バックエンド（`auto` / `mlx` / `torch`） |
 | `--mode` | `active` | `active` または `shadow`（[7 章](#7-推論を試す)を参照） |
-| `--presets-dir` | `./artifacts/presets`、なければ `kev pull` の保存先 | 読み取り専用プリセットの置き場所 |
+| `--presets-dir` | なし（`./artifacts/presets` → `kev pull` の保存先の順に探索） | 読み取り専用プリセットの置き場所。指定時はそのフォルダ → `kev pull` の保存先の順に探索 |
 | `--configs-dir` | `./configs`、なければパッケージ同梱プリセット | 学習設定プリセット（YAML）の置き場所 |
 | `--allow-host` | なし | 追加で許可する `Host` ヘッダー（複数指定可。[10 章](#10-安全上の注意)を参照） |
 
