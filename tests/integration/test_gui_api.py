@@ -380,6 +380,26 @@ def test_review_r1_runtime_guards() -> None:
     assert "el.scrollTop" in lab
 
 
+def test_review_r2_runtime_guards() -> None:
+    views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
+    lab = (STATIC_DIR / "views_lab.js").read_text(encoding="utf-8")
+    # Integrate must redraw when serving appears or the endpoint count changes.
+    assert "function integrateSignature" in views
+    assert "serving?.endpoints?.length ?? 0" in views
+    assert "integrateSignature(ctx.store.serving) !== this.sig" in views
+    # A model drawer must react to serving/switching, not just pull state.
+    assert "|${serving}|${switching}" in views
+    # Model screen and train selects only redraw when their content changes.
+    assert "renderSig" in views
+    assert "syncSelect" in lab
+    # Playground replay is generation-scoped and cannot mix scenarios.
+    assert "generation" in views
+    assert "this.runCompression(ctx, { replay: true })" in views
+    # Progress and drawer fetches discard stale responses.
+    assert "progressToken" in lab
+    assert "drawerLoadToken" in views
+
+
 def test_playground_scenarios_compress_and_keep_protected_spans(
     client: TestClient,
 ) -> None:

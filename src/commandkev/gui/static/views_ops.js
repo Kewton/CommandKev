@@ -341,6 +341,7 @@ function scenarioLabel(key) {
 export const PlaygroundView = {
   tab: "post",
   scenarioKey: "pytest",
+  generation: 0,
   running: false,
   replaying: false,
   error: null,
@@ -350,13 +351,18 @@ export const PlaygroundView = {
   sessionId: "playground-demo",
 
   mount(root, params, ctx) {
+    this.generation += 1;
+    this.running = false;
+    this.replaying = false;
     this.root = root;
     this.render(ctx);
   },
 
   unmount() {
-    this.root = null;
+    this.generation += 1;
+    this.running = false;
     this.replaying = false;
+    this.root = null;
   },
 
   refresh() {
@@ -419,6 +425,8 @@ export const PlaygroundView = {
     const busy = this.running || this.replaying;
     if (this.runButton) this.runButton.disabled = busy;
     for (const btn of (this.chipButtons || new Map()).values()) btn.disabled = busy;
+    if (this.nudgeReplayButton) this.nudgeReplayButton.disabled = busy;
+    if (this.nudgeResetButton) this.nudgeResetButton.disabled = busy;
   },
 
   renderPost(ctx, tabs) {
@@ -591,19 +599,32 @@ export const PlaygroundView = {
 
   nudgePanel(ctx, data) {
     const advisory = data?.advisory;
+    this.nudgeReplayButton = h("button", {
+      type: "button",
+      class: "small",
+      disabled: this.running || this.replaying,
+      onclick: () => this.replayNudge(ctx),
+    }, t("3 回続けて実行（Nudge を再現）"));
+    this.nudgeResetButton = h("button", {
+      type: "button",
+      class: "small",
+      disabled: this.running || this.replaying,
+      onclick: () => this.resetSession(ctx),
+    }, t("セッションをリセット"));
     return h("div", { class: "panel", style: "background:var(--panel-subtle);margin-top:12px" },
       h("div", { class: "row", style: "align-items:center;margin-bottom:8px" },
         badge(t("連続失敗: {n} / 3", { n: advisory?.consecutive_same_error ?? 0 }), advisory?.trigger && advisory.trigger !== "none" ? "warn" : ""),
-        h("button", { type: "button", class: "small", disabled: this.running || this.replaying, onclick: () => this.replayNudge(ctx) }, t("3 回続けて実行（Nudge を再現）")),
-        h("button", { type: "button", class: "small", disabled: this.running || this.replaying, onclick: () => this.resetSession(ctx) }, t("セッションをリセット")),
+        this.nudgeReplayButton,
+        this.nudgeResetButton,
       ),
       h("p", { class: "note", style: "margin:0" }, t("同じセッションでエラーを送り続けると、3 回目に Guard v2 の Soft Nudge が返ります。")),
       data?.mode === "shadow" ? h("p", { class: "note", style: "margin:6px 0 0" }, t("shadow モードでは Nudge は返りません（ログにだけ記録されます）。")) : null,
     );
   },
 
-  async runCompression(ctx, { body = null } = {}) {
-    if (this.running || !this.root) return;
+  async runCompression(ctx, { body = null, replay = false } = {}) {
+    if (this.running || (!replay && this.replaying) || !this.root) return;
+    const generation = this.generation;
     const payload = body ?? this.payload();
     if (!payload.raw_text || !String(payload.raw_text).trim()) {
       toast(t("入力が空です。シナリオを選ぶか、ツール出力を貼り付けてください。"), "err");
@@ -620,48 +641,58 @@ export const PlaygroundView = {
     if (this.statusBox) this.statusBox.textContent = t("実行中…");
     try {
       const { data, rtt } = await kev("POST", "/v1/kev/score_spans", payload);
+      if (this.generation !== generation || !this.root) return;
       this.last = { data, rtt, body: payload };
     } catch (e) {
+      if (this.generation !== generation || !this.root) return;
       this.error = t("出力の圧縮に失敗しました: {msg}", { msg: e.message });
     } finally {
-      this.running = false;
-      this.syncBusyControls();
-      if (this.statusBox) this.statusBox.textContent = "";
-      this.renderResult(ctx);
+      if (this.generation === generation) {
+        this.running = false;
+        this.syncBusyControls();
+        if (this.statusBox) this.statusBox.textContent = "";
+        this.renderResult(ctx);
+      }
     }
   },
 
   async replayNudge(ctx) {
     if (this.running || this.replaying) return;
+    const generation = this.generation;
     this.replaying = true;
     this.syncBusyControls();
     try {
       this.applyScenario("nudge");
       await this.resetSession(ctx, { silent: true });
       for (let i = 0; i < 3; i++) {
-        if (!this.root) break;
-        await this.runCompression(ctx);
-        if (!this.root) break;
+        if (this.generation !== generation || !this.root) break;
+        await this.runCompression(ctx, { replay: true });
+        if (this.generation !== generation || !this.root) break;
         await sleep(300);
       }
     } finally {
-      this.replaying = false;
-      this.syncBusyControls();
-      if (this.root) this.renderResult(ctx);
+      if (this.generation === generation) {
+        this.replaying = false;
+        this.syncBusyControls();
+        if (this.root) this.renderResult(ctx);
+      }
     }
   },
 
   async resetSession(ctx, { silent = false } = {}) {
+    if (this.running) return;
+    const generation = this.generation;
     const sid = this.sessionInput?.value.trim();
     if (!sid) return;
     try {
       await kev("DELETE", `/v1/kev/sessions/${encodeURIComponent(sid)}`);
-      if (!this.root) return;
+      if (this.generation !== generation || !this.root) return;
       this.last = null;
       this.error = null;
       this.renderResult(ctx);
       if (!silent) toast(t("セッションをリセットしました"));
     } catch (e) {
+      if (this.generation !== generation || !this.root) return;
       if (!silent) toast(e.message, "err");
     }
   },
@@ -846,13 +877,22 @@ export const PlaygroundView = {
 // Integrate
 // ---------------------------------------------------------------------------
 
+function integrateSignature(serving) {
+  return [
+    serving ? "1" : "0",
+    serving?.base_url ?? "",
+    serving?.endpoints?.length ?? 0,
+    serving?.docs_url ?? "",
+  ].join("|");
+}
+
 export const IntegrateView = {
   tab: "claude",
-  base: null,
+  sig: null,
 
   mount(root, params, ctx) {
     this.root = root;
-    this.base = null;
+    this.sig = null;
     this.render(ctx);
   },
 
@@ -861,15 +901,14 @@ export const IntegrateView = {
   },
 
   refresh(ctx) {
-    const base = ctx.store.serving?.base_url ?? location.origin;
-    if (base !== this.base) this.render(ctx);
+    if (integrateSignature(ctx.store.serving) !== this.sig) this.render(ctx);
   },
 
   render(ctx) {
     if (!this.root) return;
     const serving = ctx.store.serving;
     const base = serving?.base_url ?? location.origin;
-    this.base = base;
+    this.sig = integrateSignature(serving);
     const snippets = {
       claude: {
         title: t("Claude Code（最短 2 コマンド）"),
@@ -1023,12 +1062,30 @@ function calibrationTable(calibration) {
     ))));
 }
 
+function captureFocus(root) {
+  const el = document.activeElement;
+  if (!el || !root || !root.contains(el)) return null;
+  if (el.name) return { kind: "name", tag: el.tagName.toLowerCase(), value: el.name };
+  if (el.dataset && el.dataset.filter) return { kind: "filter", value: el.dataset.filter };
+  return null;
+}
+
+function restoreFocus(root, info) {
+  if (!root || !info) return;
+  const selector = info.kind === "name"
+    ? `${info.tag}[name="${info.value}"]`
+    : `[data-filter="${info.value}"]`;
+  const el = root.querySelector(selector);
+  if (el) el.focus();
+}
+
 export const ModelsView = {
   filter: "all",
   pendingId: null,
   busySwitch: false,
   busyPulling: new Set(),
   backend: "auto",
+  renderSig: null,
   openDrawerId: null,
   openRow: null,
   drawerBusy: false,
@@ -1042,12 +1099,14 @@ export const ModelsView = {
   mount(root, params, ctx) {
     this.root = root;
     this.pendingId = params.get("id");
+    this.renderSig = null;
     if (!["auto", "mlx", "torch"].includes(this.backend)) this.backend = "auto";
     this.render(ctx);
   },
 
   unmount() {
     this.root = null;
+    this.renderSig = null;
     this.pendingId = null;
     this.openDrawerId = null;
     this.openRow = null;
@@ -1086,7 +1145,9 @@ export const ModelsView = {
         const pulling = row
           ? Boolean(pullJobFor(ctx, row)) || this.busyPulling.has(row.id)
           : false;
-        const stateKey = `${busy}|${pulling}|${row?.downloaded}`;
+        const serving = ctx.store.serving?.model_id === this.openDrawerId;
+        const switching = Boolean(ctx.store.serving?.switching) || this.busySwitch;
+        const stateKey = `${busy}|${pulling}|${row?.downloaded}|${serving}|${switching}`;
         if (this.pendingDrawerRefresh || stateKey !== this.drawerStateKey) {
           this.pendingDrawerRefresh = false;
           this.drawerStateKey = stateKey;
@@ -1109,6 +1170,27 @@ export const ModelsView = {
     const activePulls = rows
       .map((r) => ({ row: r, job: pullJobFor(ctx, r) }))
       .filter((x) => x.job);
+
+    const sig = JSON.stringify({
+      filter: this.filter,
+      rows: rows.map((r) => [
+        r.id, r.name, r.kind, r.downloaded, r.status, r.origin, r.backbone,
+        r.description, r.metrics ? JSON.stringify(r.metrics) : "",
+      ]),
+      serving: store.serving?.model_id ?? null,
+      switching: Boolean(store.serving?.switching),
+      switchStatus: store.serving?.switch?.status ?? null,
+      switchError: store.serving?.switch?.error ?? null,
+      switchTarget: switchTarget ?? null,
+      switchStarted: switchStarted ?? null,
+      training: Boolean(store.serving?.training_active),
+      busySwitch: this.busySwitch,
+      busyPulling: [...this.busyPulling].sort(),
+      activePulls: activePulls.map(({ row, job }) => `${row.id}:${job.id}:${job.state}`),
+    });
+    if (sig === this.renderSig) return;
+    this.renderSig = sig;
+    const focus = captureFocus(this.root);
 
     const banners = [];
     if (store.serving?.switch?.status === "error") {
@@ -1190,6 +1272,7 @@ export const ModelsView = {
           h("button", {
             type: "button",
             class: `chip ${this.filter === k ? "active" : ""}`,
+            "data-filter": k,
             onclick: () => { this.filter = k; this.render(ctx); },
           }, label)),
       ),
@@ -1206,6 +1289,7 @@ export const ModelsView = {
         : h("p", { class: "empty" }, t("モデルがありません")),
     );
     replace(this.root, panelNode);
+    restoreFocus(this.root, focus);
   },
 
   async switchTo(ctx, row) {
@@ -1277,7 +1361,7 @@ export const ModelsView = {
     if (row.kind !== "official" || row.downloaded) {
       try { model = await api("GET", modelPath(row.id)); } catch (_) { model = row.model; }
     }
-    if (!this.root || this.openDrawerId !== row.id) {
+    if (token !== this.drawerLoadToken || !this.root || this.openDrawerId !== row.id) {
       if (token === this.drawerLoadToken) this.drawerLoading = false;
       return;
     }
@@ -1286,7 +1370,7 @@ export const ModelsView = {
     const busy = ctx.activeJobs().some((j) => j.target?.model === row.id);
     const pulling = Boolean(pullJobFor(ctx, row)) || this.busyPulling.has(row.id);
     this.drawerBusy = busy;
-    this.drawerStateKey = `${busy}|${pulling}|${row.downloaded}`;
+    this.drawerStateKey = `${busy}|${pulling}|${row.downloaded}|${serving}|${switching}`;
     const meta = model?.head_meta || {};
     const heads = meta.heads || {};
     const body = [];

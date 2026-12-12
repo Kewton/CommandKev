@@ -254,6 +254,7 @@ export const TrainView = {
 
   mount(root, params, ctx) {
     this.root = root;
+    this.dsSig = this.presetSig = this.splitSig = null;
     this.initialDataset = params.get("dataset");
     this.presetShown = false;
     this.dsSel = h("select", { name: "dataset", required: true });
@@ -312,6 +313,25 @@ export const TrainView = {
   unmount() {
     this.root = null;
     this.progress = null;
+    this.progressToken = (this.progressToken || 0) + 1;
+    this.dsSig = this.presetSig = this.splitSig = null;
+  },
+
+  syncSelect(sel, sigField, options, selected) {
+    const sig = options.map((o) => `${o.value}\u0001${o.label}`).join("\u0002");
+    if (this[sigField] === sig) {
+      if (selected != null && sel.value !== selected && options.some((o) => o.value === selected)) {
+        sel.value = selected;
+      }
+      return;
+    }
+    this[sigField] = sig;
+    const focused = document.activeElement === sel;
+    const chosen = selected != null && options.some((o) => o.value === selected)
+      ? selected
+      : sel.value;
+    replace(sel, options.map((o) => h("option", { value: o.value, selected: o.value === chosen }, o.label)));
+    if (focused) sel.focus();
   },
 
   refresh(ctx) {
@@ -330,19 +350,35 @@ export const TrainView = {
       curDs = wanted;
       this.initialDataset = null;
     }
-    replace(this.dsSel, datasets.map((d) => h("option", { value: d.name, selected: d.name === curDs }, d.name)));
+    this.syncSelect(this.dsSel, "dsSig", datasets.map((d) => ({ value: d.name, label: d.name })), curDs);
     this.fillSplits();
     const trainPresets = (this.storePresets || []).filter((p) => p.kind === "train");
     const curPreset = this.presetSel.value
       || (trainPresets.find((p) => p.name === "train_default.yaml") ?? trainPresets[0])?.name;
-    replace(this.presetSel, trainPresets.map((p) => h("option", { value: p.name, selected: p.name === curPreset }, `${p.name}${p.backbone_id ? `  (${p.backbone_id})` : ""}`)));
+    this.syncSelect(
+      this.presetSel,
+      "presetSig",
+      trainPresets.map((p) => ({
+        value: p.name,
+        label: `${p.name}${p.backbone_id ? `  (${p.backbone_id})` : ""}`,
+      })),
+      curPreset,
+    );
     if (!this.presetShown && this.presetSel.value) { this.presetShown = true; this.showPreset(); }
   },
 
   fillSplits() {
     const cur = this.splitSel.value;
     const d = (this.storeDatasets || []).find((x) => x.name === this.dsSel.value);
-    replace(this.splitSel, (d?.splits || []).map((s) => h("option", { value: s.split, selected: s.split === cur }, `${splitLabel(s.split)}  [${countsText(s.counts)}]`)));
+    this.syncSelect(
+      this.splitSel,
+      "splitSig",
+      (d?.splits || []).map((s) => ({
+        value: s.split,
+        label: `${splitLabel(s.split)}  [${countsText(s.counts)}]`,
+      })),
+      cur,
+    );
   },
 
   async showPreset() {
@@ -380,6 +416,7 @@ export const TrainView = {
 
   async renderProgress(ctx) {
     if (!this.root || !this.progress) return;
+    const token = (this.progressToken = (this.progressToken || 0) + 1);
     const jobs = ctx.store.jobs || [];
     if (!this.watching) {
       const running = jobs.find((j) => j.kind === "train" && (j.state === "running" || j.state === "queued"));
@@ -398,7 +435,7 @@ export const TrainView = {
     const model = modelId
       ? await api("GET", "/models/" + String(modelId).split("/").map(encodeURIComponent).join("/")).catch(() => null)
       : null;
-    if (!this.root) return;
+    if (!this.root || token !== this.progressToken) return;
     replace(this.progress,
       h("div", { class: "row", style: "align-items:center;margin-bottom:10px" },
         h("strong", {}, job.title ?? job.id), badge(job.state), stepsView(job),
