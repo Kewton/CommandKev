@@ -11,7 +11,7 @@ Google Colab の NVIDIA GPU ランタイム（無料枠 **T4**、**L4**、**A100
 
 ## このガイドの位置づけ
 
-- 1 クリックで試すだけなら [`notebooks/colab_quickstart.ipynb`](../notebooks/colab_quickstart.ipynb) を使ってください。Part 1（公式プリセットの体感）→ Part 2（学習・較正・評価）→ Part 3（重みの確認とダウンロード）をフォームだけで完走します。
+- 1 クリックで試すだけなら [`notebooks/colab_quickstart.ipynb`](../notebooks/colab_quickstart.ipynb) を使ってください。Part 1（見本での推論）→ Part 2（見本データでの学習・較正・評価）→ Part 3（学習した重みでの推論）→ Part 4（重みの確認とダウンロード、任意）をフォームだけで完走します。
 - このページは、設定値・Drive の使い方・持ち帰り方・トラブル時の詳細を確認するためのリファレンスです。
 - Mac と NVIDIA GPU の手元での学習は [モデルを学習する](training.ja.md) を参照してください。
 

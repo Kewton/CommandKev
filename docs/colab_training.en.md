@@ -11,7 +11,7 @@ This guide trains the CommandKev adapter and heads on a Google Colab NVIDIA GPU 
 
 ## What this guide covers
 
-- To try it in one click, use [`notebooks/colab_quickstart.ipynb`](../notebooks/colab_quickstart.ipynb). Its forms run Part 1 (try the official preset) → Part 2 (train, calibrate, eval) → Part 3 (verify and download the weights) end to end.
+- To try it in one click, use [`notebooks/colab_quickstart.ipynb`](../notebooks/colab_quickstart.ipynb). Its forms run Part 1 (inference with bundled samples) → Part 2 (train, calibrate, eval on sample data) → Part 3 (inference with the trained weights) → Part 4 (verify and download the weights, optional) end to end.
 - This page is the reference for settings, Google Drive layout, carrying weights back, and troubleshooting.
 - For training locally on Mac or an NVIDIA GPU, see [Train a model](training.en.md).
 
