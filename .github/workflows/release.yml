@@ -105,10 +105,12 @@ jobs:
               "commandkev/gui/static/index.html",
               "commandkev/gui/static/app.js",
               "commandkev/gui/static/style.css",
+              "commandkev/gui/static/i18n.js",
+              "commandkev/resources/hooks/kev_hook.py",
           ]
           missing = [name for name in required if name not in names]
           if missing:
-              sys.exit(f"wheel is missing bundled static files: {missing}")
+              sys.exit(f"wheel is missing required bundled files: {missing}")
 
           configs = [
               name

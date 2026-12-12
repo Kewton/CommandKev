@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import re
+import subprocess
+import sys
+import tarfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -14,10 +20,26 @@ WHEEL_BUNDLE_TOKENS = [
     "zipfile",
     "commandkev/gui/static/",
     "commandkev/resources/configs/",
+    "commandkev/gui/static/i18n.js",
+    "commandkev/resources/hooks/kev_hook.py",
     "/workspace/",
     ".safetensors",
     ".npz",
     ".jsonl",
+]
+
+BUNDLED_FILES = [
+    "commandkev/gui/static/index.html",
+    "commandkev/gui/static/app.js",
+    "commandkev/gui/static/style.css",
+    "commandkev/gui/static/i18n.js",
+    "commandkev/resources/configs/heuristic.yaml",
+    "commandkev/resources/hooks/kev_hook.py",
+]
+
+WHEEL_VERIFY_STEPS = [
+    ("ci.yml", "wheel"),
+    ("release.yml", "build"),
 ]
 
 
@@ -156,3 +178,72 @@ def test_ci_builds_and_verifies_the_wheel_on_pull_requests() -> None:
     assert "uv run --no-project" in wheel_run
     for token in WHEEL_BUNDLE_TOKENS:
         assert token in wheel_run
+
+
+def _wheel_verify_script(workflow_name: str, job_id: str) -> str:
+    steps = _load(workflow_name)["jobs"][job_id]["steps"]
+    run = next(str(step["run"]) for step in steps if step.get("name") == "Verify wheel contents")
+    match = re.search(r"<<'PY'\n(?P<script>.*?)\nPY\s*$", run, re.DOTALL)
+    assert match is not None, workflow_name
+    return match.group("script")
+
+
+def _write_synthetic_dist(dist: Path, names: list[str]) -> None:
+    dist.mkdir()
+    with zipfile.ZipFile(dist / "commandkev-0.0.0-py3-none-any.whl", "w") as archive:
+        for name in names:
+            archive.writestr(name, "")
+    with tarfile.open(dist / "commandkev-0.0.0.tar.gz", "w:gz"):
+        pass
+
+
+def _run_wheel_verify(root: Path, script: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_ci_and_release_run_the_same_wheel_verification_script() -> None:
+    extracted = [_wheel_verify_script(workflow, job) for workflow, job in WHEEL_VERIFY_STEPS]
+    assert extracted[0] == extracted[1]
+
+
+def test_wheel_verification_requires_hooks_and_i18n_files() -> None:
+    script = _wheel_verify_script("ci.yml", "wheel")
+    for name in ("commandkev/gui/static/i18n.js", "commandkev/resources/hooks/kev_hook.py"):
+        assert f'"{name}"' in script
+    assert "wheel is missing required bundled files" in script
+
+
+@pytest.mark.parametrize(("workflow", "job"), WHEEL_VERIFY_STEPS)
+def test_wheel_verification_accepts_a_wheel_with_every_required_file(
+    tmp_path: Path, workflow: str, job: str
+) -> None:
+    _write_synthetic_dist(tmp_path / "dist", BUNDLED_FILES)
+
+    result = _run_wheel_verify(tmp_path, _wheel_verify_script(workflow, job))
+
+    assert result.returncode == 0, result.stderr
+    assert "wheel ok" in result.stdout
+
+
+@pytest.mark.parametrize(("workflow", "job"), WHEEL_VERIFY_STEPS)
+@pytest.mark.parametrize(
+    "missing",
+    ["commandkev/gui/static/i18n.js", "commandkev/resources/hooks/kev_hook.py"],
+)
+def test_wheel_verification_rejects_a_wheel_missing_a_required_file(
+    tmp_path: Path, workflow: str, job: str, missing: str
+) -> None:
+    names = [name for name in BUNDLED_FILES if name != missing]
+    _write_synthetic_dist(tmp_path / "dist", names)
+
+    result = _run_wheel_verify(tmp_path, _wheel_verify_script(workflow, job))
+
+    assert result.returncode != 0
+    assert missing in result.stderr
+    assert "wheel is missing required bundled files" in result.stderr
