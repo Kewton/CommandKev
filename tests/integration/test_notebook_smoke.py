@@ -363,17 +363,10 @@ def test_notebook_sample_traces_falls_back_without_overwriting_the_form(
     assert "switching to synthetic data" in capsys.readouterr().out
 
 
-def test_notebook_sample_traces_uses_the_installed_cli(
+def test_notebook_sample_traces_trains_on_generated_data(
     notebook: dict[str, Any], notebook_ns: dict[str, Any]
 ) -> None:
     _prepare(notebook, notebook_ns)
-    calls: list[tuple[str, ...]] = []
-
-    def fake_run_kev(*args: Any, check: bool = True) -> Any:
-        calls.append(tuple(str(arg) for arg in args))
-        return notebook_ns["CommandResult"](returncode=0, stdout="{}")
-
-    notebook_ns["run_kev"] = fake_run_kev
     notebook_ns.update(
         {
             "DATA_MODE": "sample_traces",
@@ -384,13 +377,31 @@ def test_notebook_sample_traces_uses_the_installed_cli(
             "DOWNLOAD_WEIGHTS": False,
         }
     )
+    assert "sample-traces" in notebook_ns["kev_help_text"]()
     _exec_cell(notebook_ns, notebook, "part2")
 
     assert notebook_ns["data_mode"] == "sample_traces"
-    assert Path(notebook_ns["DATA_DIR"]).name == "sample_traces"
+    data_dir = Path(notebook_ns["DATA_DIR"])
+    assert data_dir.name == "sample_traces"
     traces_path = Path(notebook_ns["WORK_ROOT"]) / "data" / "sample_traces.jsonl"
     assert traces_path.is_file()
-    assert calls[0][:3] == ("extract", "--traces", str(traces_path))
+    lines = [line for line in traces_path.read_text(encoding="utf-8").splitlines() if line]
+    assert len(lines) == 9
+    assert all(json.loads(line)["source"] == "sample" for line in lines)
+    for name in ("span_train.jsonl", "span_val.jsonl", "guard_train.jsonl", "guard_val.jsonl"):
+        assert (data_dir / name).is_file(), name
+
+    run_dir = Path(notebook_ns["PART2_RUN_DIR"])
+    for name in (
+        "model.safetensors",
+        "train.json",
+        "calibration.json",
+        "eval.json",
+        "bench.json",
+    ):
+        assert (run_dir / name).is_file(), name
+    assert json.loads((run_dir / "train.json").read_text(encoding="utf-8"))["command"] == "train"
+    assert json.loads((run_dir / "eval.json").read_text(encoding="utf-8"))["command"] == "eval"
 
 
 def test_run_command_terminates_the_child_on_interrupt(
