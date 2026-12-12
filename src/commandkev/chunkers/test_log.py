@@ -7,29 +7,42 @@ import re
 
 from ..schemas import SpanItem
 
-_PROTECTED_LINE_RE = re.compile(
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+# Legacy Python / pytest patterns, matched against the original text unchanged.
+_LEGACY_PROTECTED_RE = re.compile(
     r"(?:Traceback \(most recent call last\):|\bFAILED\b|\bERROR\b(?=[\s:])"
     r"|\bAssertionError\b|\bTypeError\b|\bValueError\b|\bKeyError\b|\bRuntimeError\b"
-    r"|^\s*E\s{2,}\S"
-    # Clear TypeScript / Rust / JavaScript error shapes only (no bare "error" match).
-    r"|error TS\d+"
-    r"|error\[E\d+\]"
-    r"|^error:"
-    r"|panicked at\b"
-    r"|^FAIL\s+\S)",
+    r"|^\s*E\s{2,}\S)",
     re.MULTILINE,
 )
 
-_SECTION_BOUNDARY_RE = re.compile(
+_LEGACY_SECTION_BOUNDARY_RE = re.compile(
     r"^(?:={3,}\s*.*={3,}|_{3,}\s*.*_{3,}|Traceback \(most recent call last\):|"
-    r"(?:FAILED|ERROR|PASSED|SKIPPED)\s+\S+|tests?/[^\s:]+\.py::"
-    # tsc diagnostics and jest / vitest summaries
-    r"|.*error TS\d+"
-    r"|(?:PASS|FAIL)\s+\S+"
-    # cargo build / test structure (cargo indents its progress lines)
-    r"|\s*Compiling\b"
-    r"|\s*warning(?::|\[|\s)"
-    r"|\s*error(?:\[|:)"
+    r"(?:FAILED|ERROR|PASSED|SKIPPED)\s+\S+|tests?/[^\s:]+\.py::)",
+)
+
+# TypeScript / Rust / jest patterns, matched after stripping ANSI color codes.
+_NEW_PROTECTED_RE = re.compile(
+    r"(?:error TS\d+"
+    r"|error\[E\d+\]"
+    r"|^error:"
+    r"|panicked at\b"
+    # jest / vitest FAIL, including vitest's indented form. Only protect when a
+    # file-like token follows so a prose sentence starting with FAIL is ignored.
+    r"|^[ \t]*FAIL[ \t]+(?=\S*(?:/|\.[A-Za-z0-9]{1,6}\b)))",
+    re.MULTILINE,
+)
+
+_NEW_SECTION_BOUNDARY_RE = re.compile(
+    r"^(?:"
+    r"\S+\(\d+,\d+\):\s*error TS\d+"  # tsc: path(line,col): error TS...
+    r"|\S+:\d+:\d+\s+-\s+error TS\d+"  # tsc: path:line:col - error TS...
+    r"|(?:PASS|FAIL)[ \t]+\S+"  # jest / vitest summary at column 0
+    r"|\s*Compiling\b"  # cargo progress lines are indented
+    r"|warning(?::|\[)"  # cargo warning at column 0
+    r"|error(?:\[E\d+\]|:)"  # cargo error at column 0
+    r"|thread '[^']*' (?:\(\d+\) )?panicked at\b"  # Rust panic header
     r"|test\s+.*\.\.\.\s+(?:ok|FAILED|ignored)$"
     r"|----\s+.*\s+stdout\s+----$"
     r"|test result:)",
@@ -46,11 +59,28 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(round(0.5 * (word_est + char_est))))
 
 
+def strip_ansi(text: str) -> str:
+    """Remove ANSI SGR color codes so tool output can be matched as plain text."""
+    return _ANSI_RE.sub("", text)
+
+
 def contains_protected_marker(text: str) -> bool:
-    """Return True if text contains Traceback, FAILED, pytest assertion, or fatal error lines."""
+    """Return True if text contains a protected error line.
+
+    Legacy Python / pytest markers are matched against the original text; the
+    TypeScript / Rust / jest markers are matched after stripping ANSI colors.
+    """
     if not text:
         return False
-    return _PROTECTED_LINE_RE.search(text) is not None
+    if _LEGACY_PROTECTED_RE.search(text) is not None:
+        return True
+    return _NEW_PROTECTED_RE.search(strip_ansi(text)) is not None
+
+
+def _is_section_boundary(line: str) -> bool:
+    if _LEGACY_SECTION_BOUNDARY_RE.match(line) is not None:
+        return True
+    return _NEW_SECTION_BOUNDARY_RE.match(strip_ansi(line)) is not None
 
 
 def _split_oversized_block(lines: list[str], max_lines: int) -> list[list[str]]:
@@ -74,7 +104,7 @@ def chunk_test_log(
     current: list[str] = []
 
     for line in lines:
-        is_boundary = _SECTION_BOUNDARY_RE.match(line) is not None
+        is_boundary = _is_section_boundary(line)
         if is_boundary and current:
             blocks.append(current)
             current = [line]

@@ -240,7 +240,11 @@ def test_wheel_verification_accepts_a_wheel_with_every_required_file(
 @pytest.mark.parametrize(("workflow", "job"), WHEEL_VERIFY_STEPS)
 @pytest.mark.parametrize(
     "missing",
-    ["commandkev/gui/static/i18n.js", "commandkev/resources/hooks/kev_hook.py"],
+    [
+        "commandkev/gui/static/i18n.js",
+        "commandkev/gui/static/scenarios.js",
+        "commandkev/resources/hooks/kev_hook.py",
+    ],
 )
 def test_wheel_verification_rejects_a_wheel_missing_a_required_file(
     tmp_path: Path, workflow: str, job: str, missing: str

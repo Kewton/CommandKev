@@ -1173,6 +1173,7 @@ export const ModelsView = {
     this.busySwitch = false;
     this.switchTarget = null;
     this.switchStarted = null;
+    this.updateElapsed = null;
   },
 
   refresh(ctx) {

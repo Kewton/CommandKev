@@ -356,11 +356,20 @@ def test_models_restores_metrics_column_and_backend_controls() -> None:
 
 def test_models_updates_elapsed_banners_without_a_signature_redraw() -> None:
     views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
-    assert "if (sig === this.renderSig) {" in views
-    assert "if (this.updateElapsed) this.updateElapsed();" in views
+    # The duration is refreshed before the unchanged-signature early return.
+    assert (
+        "if (sig === this.renderSig) {\n"
+        "      if (this.updateElapsed) this.updateElapsed();\n"
+        "      return;"
+    ) in views
     assert "this.updateElapsed = () => {" in views
     assert "fmtDuration(switchStarted)" in views
     assert "fmtDuration(job.started_at)" in views
+    # Only the banner text is rebuilt; the table and selects are untouched.
+    assert "const update = () => replace(banner," in views
+    assert "this.renderSig = sig;" in views
+    # References are released when the view unmounts.
+    assert "this.updateElapsed = null;" in views
 
 
 def test_playground_sample_dropdown_is_grouped_and_busy_locked() -> None:
@@ -369,6 +378,7 @@ def test_playground_sample_dropdown_is_grouped_and_busy_locked() -> None:
     assert "PRIMARY_SCENARIO_KEYS" in views
     assert "SCENARIO_GROUP_ORDER" in views
     assert "if (this.scenarioSel) this.scenarioSel.disabled = busy;" in views
+    assert "if (this.scenarioSel) this.scenarioSel.value = key;" in views
     assert "this.applyScenario(this.scenarioSel.value);" in views
 
 

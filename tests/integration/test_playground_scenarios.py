@@ -63,11 +63,14 @@ ERROR_SAMPLES = {
 LONG_SAMPLES = ["ts_tsc", "ts_jest", "rust_build", "rust_test"]
 
 
-def _scenarios() -> dict[str, dict]:
+def _scenario_list() -> list[dict]:
     match = SCENARIOS_JSON_RE.search(SCENARIOS_JS.read_text(encoding="utf-8"))
     assert match is not None, "scenarios.js must keep its JSON markers"
-    data = json.loads(match.group(1))
-    return {item["key"]: item for item in data}
+    return json.loads(match.group(1))
+
+
+def _scenarios() -> dict[str, dict]:
+    return {item["key"]: item for item in _scenario_list()}
 
 
 def _payload(scenario: dict, *, token_budget: int | None = None) -> dict:
@@ -112,10 +115,11 @@ def client(tmp_path: Path) -> TestClient:
 
 
 def test_scenarios_have_unique_keys_and_complete_fields() -> None:
-    scenarios = _scenarios()
-    assert set(scenarios) == EXPECTED_KEYS
-    assert len(scenarios) == len(EXPECTED_KEYS)
-    for key, scenario in scenarios.items():
+    items = _scenario_list()
+    keys = [item["key"] for item in items]
+    assert len(keys) == len(set(keys)), f"duplicate scenario keys: {keys}"
+    assert set(keys) == EXPECTED_KEYS
+    for key, scenario in _scenarios().items():
         for field in ("intent", "source_type", "token_budget", "tool_name", "is_error", "raw_text"):
             assert field in scenario, (key, field)
         assert scenario["source_type"] in {"test_log", "grep_output", "generic"}, key
@@ -183,9 +187,10 @@ def test_warnings_and_successes_are_not_protected(client: TestClient) -> None:
     }
     for key, marker in assertions.items():
         result = _score(client, scenarios[key])
-        for span in result["spans"]:
-            if marker in span["text"]:
-                assert not span["protected"], (key, marker)
+        matched = [span for span in result["spans"] if marker in span["text"]]
+        assert matched, (key, marker)
+        for span in matched:
+            assert not span["protected"], (key, marker)
 
 
 def test_samples_contain_no_secrets_or_local_absolute_paths() -> None:

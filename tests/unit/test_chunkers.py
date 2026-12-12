@@ -71,6 +71,15 @@ class TestTestLogChunker:
         assert not contains_protected_marker("test tests::adds ... ok")
         assert not contains_protected_marker("test_error_handling PASSED")
         assert not contains_protected_marker("error code 2")
+        assert not contains_protected_marker("    error: str = msg")
+        assert not contains_protected_marker("    warning = validate(x)")
+        assert not contains_protected_marker('    error[0] = "boom"')
+        assert not contains_protected_marker("FAIL because the server is down")
+
+    def test_vitest_indented_fail_is_protected(self) -> None:
+        assert contains_protected_marker(" FAIL  src/sum.test.ts > adds numbers")
+        assert contains_protected_marker("FAIL src/sum.test.ts")
+        assert not contains_protected_marker("FAIL because the server is down")
 
     def test_tsc_error_details_stay_with_the_error_line(self) -> None:
         raw = "\n".join(
@@ -136,7 +145,7 @@ class TestTestLogChunker:
         passed = next(s for s in spans if s.text.startswith("PASS "))
         assert not passed.protected
 
-    def test_cargo_test_panic_details_stay_with_the_capture_header(self) -> None:
+    def test_cargo_test_panic_header_keeps_the_message(self) -> None:
         raw = "\n".join(
             [
                 "   Compiling demo v0.1.0 (/repo)",
@@ -154,15 +163,54 @@ class TestTestLogChunker:
             ]
         )
         spans = chunk_test_log(raw)
-        panic = next(
-            s for s in spans if s.text.startswith("---- tests::handles_overflow stdout ----")
-        )
+        panic = next(s for s in spans if "panicked at" in s.text)
         assert panic.protected
-        assert "panicked at" in panic.text and "overflow" in panic.text
+        assert panic.text.splitlines()[0].startswith("thread 'tests::handles_overflow' panicked at")
+        assert "attempt to multiply with overflow" in panic.text
         failed = next(s for s in spans if s.text.startswith("test tests::handles_overflow"))
         assert failed.protected
         passed = next(s for s in spans if s.text.startswith("test tests::adds"))
         assert not passed.protected
+
+    def test_panic_header_after_long_output_keeps_the_message(self) -> None:
+        lines = ["   Compiling demo v0.1.0 (/repo)"]
+        lines += [f"   Compiling crate_{i} v0.1.0" for i in range(40)]
+        lines += [
+            "running 2 tests",
+            "test tests::ok ... ok",
+            "test tests::panic ... FAILED",
+            "",
+            "failures:",
+            "",
+            "---- tests::panic stdout ----",
+            "thread 'tests::panic' (123) panicked at src/lib.rs:9:5:",
+            "boom: assertion failed",
+            "",
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored",
+        ]
+        spans = chunk_test_log("\n".join(lines))
+        panic = next(s for s in spans if "panicked at" in s.text)
+        assert panic.protected
+        assert panic.text.splitlines()[0].startswith("thread 'tests::panic' (123) panicked at")
+        assert "boom: assertion failed" in panic.text
+
+    def test_colored_tool_error_lines_are_protected(self) -> None:
+        tsc_paren = "\x1b[1msrc/app.ts(3,12):\x1b[0m \x1b[31merror TS2322\x1b[0m: bad"
+        tsc_dash = "\x1b[1msrc/app.ts:3:12\x1b[0m - \x1b[31merror TS2322\x1b[0m: bad"
+        jest = "\x1b[31mFAIL\x1b[0m \x1b[1msrc/sum.test.ts\x1b[0m"
+        cargo = "\x1b[31merror[E0308]\x1b[0m: mismatched types"
+        panic = "\x1b[1mthread 'tests::x' (123) panicked at src/lib.rs:1:1:\x1b[0m"
+        for line in (tsc_paren, tsc_dash, jest, cargo, panic):
+            assert contains_protected_marker(line), line
+        assert not contains_protected_marker("\x1b[33mwarning\x1b[0m: unused variable")
+
+        spans = chunk_test_log("\n".join([tsc_paren, "    3   const n = 1;", tsc_dash]))
+        first = next(s for s in spans if "error TS2322" in s.text)
+        assert first.protected
+        assert "\x1b[31m" in first.text  # the returned text keeps the color codes
+        assert "const n = 1" in first.text
+        second = next(s for s in spans if s.text.startswith("\x1b[1msrc/app.ts:3:12"))
+        assert second.protected
 
     def test_python_pytest_chunking_is_stable(self) -> None:
         raw = "\n".join(
@@ -194,6 +242,66 @@ class TestTestLogChunker:
             ),
             ("FAILED tests/test_math.py::test_divide - ZeroDivisionError", True),
             ("=== 1 failed, 2 passed in 0.1s ===", False),
+        ]
+
+    def test_python_traceback_with_error_variables_matches_main(self) -> None:
+        # Snapshot of main (2f05f59): indented `error:` / `warning =` / `error[0]`
+        # lines must not split the Traceback, and custom exceptions stay protected.
+        raw = "\n".join(
+            [
+                "tests/test_io.py::test_load PASSED",
+                "=== FAILURES ===",
+                "___ test_load ___",
+                "Traceback (most recent call last):",
+                '  File "src/io.py", line 12, in load',
+                "    error: str = msg",
+                "    warning = validate(x)",
+                '    error[0] = "boom"',
+                "ZeroDivisionError: division by zero",
+                "FAILED tests/test_io.py::test_load - ZeroDivisionError",
+                "=== 1 failed, 1 passed in 0.05s ===",
+            ]
+        )
+        spans = chunk_test_log(raw)
+        assert [(s.text, s.protected) for s in spans] == [
+            ("tests/test_io.py::test_load PASSED", False),
+            ("=== FAILURES ===", False),
+            ("___ test_load ___", False),
+            (
+                "Traceback (most recent call last):\n"
+                '  File "src/io.py", line 12, in load\n'
+                "    error: str = msg\n"
+                "    warning = validate(x)\n"
+                '    error[0] = "boom"\n'
+                "ZeroDivisionError: division by zero",
+                True,
+            ),
+            ("FAILED tests/test_io.py::test_load - ZeroDivisionError", True),
+            ("=== 1 failed, 1 passed in 0.05s ===", False),
+        ]
+
+        custom = "\n".join(
+            [
+                "Traceback (most recent call last):",
+                '  File "src/job.py", line 7, in run',
+                "    error: str = msg",
+                "    warning = validate(x)",
+                "    error[0] = 'x'",
+                "BoomError: something went wrong",
+                "FAILED tests/test_job.py::test_run - BoomError",
+            ]
+        )
+        assert [(s.text, s.protected) for s in chunk_test_log(custom)] == [
+            (
+                "Traceback (most recent call last):\n"
+                '  File "src/job.py", line 7, in run\n'
+                "    error: str = msg\n"
+                "    warning = validate(x)\n"
+                "    error[0] = 'x'\n"
+                "BoomError: something went wrong",
+                True,
+            ),
+            ("FAILED tests/test_job.py::test_run - BoomError", True),
         ]
 
 
