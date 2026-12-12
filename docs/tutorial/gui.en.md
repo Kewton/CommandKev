@@ -329,7 +329,7 @@ Main metrics in **Evaluation (eval.json)**:
 
 ### Import a model trained on Colab
 
-Weights trained on Google Colab or elsewhere are registered from the modal opened by **+ Import weights (Colab etc.)** at the top right of the Models screen (see the [Colab guide](../colab_training.md), Japanese, for training on Colab).
+Weights trained on Google Colab or elsewhere are registered from the modal opened by **+ Import weights (Colab etc.)** at the top right of the Models screen (see the [Colab guide](../colab_training.md) for training on Colab).
 
 1. Choose `model.safetensors` and `model.head_meta.json` (required). Adding `train_log.jsonl` / `eval.json` / `calibration.json` shows the loss curve and results as well.
 2. The `head_meta` summary (backbone, dimensions, heads) appears, and a training template with a matching backbone is selected automatically ("✓ backbone match").

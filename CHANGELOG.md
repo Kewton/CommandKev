@@ -2,6 +2,30 @@
 
 All notable changes to CommandKev are documented in this file.
 
+## [0.3.0] - 2026-12-13
+
+From first install to training your own weights: a new GUI, sample data and one-click Colab (milestone v0.3.0).
+
+### Added
+- **GUI Before/After playground**: `kev gui` is rebuilt around Home, Playground (compression, Soft Nudge replay, Pre-Tool Guard), a connection guide and one Models list, with Data, Training and Jobs in a Lab section. The HTTP API is unchanged and old deep links keep working (#63).
+- **Nine sample logs** in the Playground, grouped by language (pytest, tsc, jest, cargo, grep, ...) (#60).
+- **`kev up --gui`**: run the GUI in the background and manage it with `kev status` / `kev logs` / `kev down` (#59).
+- **`kev sample-traces`**, `examples/sample_traces.py` and two GUI buttons (download, try now): small, deterministic Python / TypeScript / Rust training samples (#68).
+- **Google Colab quickstart notebook**: sample inference, training on sample data and inference with the trained weights, all inside Colab (#69, #78).
+- **Training guides** (JA/EN) for Mac (MLX), NVIDIA GPU and Colab, reachable from the README, and a Colab guide in both languages (#62).
+- Help text for every `kev` option (#56).
+
+### Changed
+- Post-tool compression now protects clear TypeScript, Rust, jest and vitest error lines, as it already did for Python. A log that contains them can keep more lines than before (#60).
+- README opens with a four-step quickstart from install to agent integration (#61), and its links also work on the PyPI project page (#55).
+- `certifi` is a core dependency (#58).
+- CI and the release workflow check that the wheel contains the hook script and the GUI scripts (#54, #60).
+
+### Fixed
+- `kev up` / `kev status` / `kev down` work when `HTTP_PROXY` is set (#53).
+- Preset downloads work with python.org Python on macOS, and certificate errors are explained instead of printing a traceback (#58).
+- `kev gui --presets-dir` also finds presets pulled into the default cache (#52).
+
 ## [0.2.1] - 2026-12-12
 
 Zero-friction onboarding (milestone v0.2.1, tracking #29).

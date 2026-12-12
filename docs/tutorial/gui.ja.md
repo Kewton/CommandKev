@@ -79,7 +79,7 @@ uv sync --extra mlx --extra torch --extra server   # Apple Silicon 以外は --e
 | `--model` | なし（ヒューリスティック） | 起動時に推論で使うモデル（ワークスペースのモデル名、または `preset:<名前>`） |
 | `--backend` | `auto` | `--model` の推論バックエンド（`auto` / `mlx` / `torch`） |
 | `--mode` | `active` | `active` または `shadow`（[4 章](#4-試すplayground)を参照） |
-| `--presets-dir` | なし（`./artifacts/presets` → `kev pull` の保存先の順に探索） | 読み取り専用プリセットの置き場所 |
+| `--presets-dir` | なし（`./artifacts/presets` → `kev pull` の保存先の順に探索） | 読み取り専用プリセットの置き場所。指定したディレクトリ、`kev pull` の保存先の順に探索 |
 | `--configs-dir` | `./configs`、なければパッケージ同梱プリセット | 学習テンプレート（YAML）の置き場所 |
 | `--allow-host` | なし | 追加で許可する `Host` ヘッダー（複数指定可。[11 章](#11-安全上の注意)を参照） |
 

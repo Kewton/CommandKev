@@ -103,7 +103,7 @@ kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 2
 kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
 ```
 
-除外タスクが混ざっていると `kev corpus build` は `DataContaminationError` で止まります。`kev corpus stats` は `excluded_overlap_count`（重なったタスク数）と `excluded_overlap_zero`（0 なら true）を返すので、0 であることを確かめてください。
+`kev corpus build` は、公開コーパスの取り込みのときに除外タスクを飛ばします（件数は `excluded_skipped`）。それでも残っていた場合は、安全のため `DataContaminationError` で止まります。`kev corpus stats` は `excluded_overlap_count`（重なったタスク数）と `excluded_overlap_zero`（0 なら true）を返すので、0 であることを確かめてください。
 
 `kev extract` にも同じ除外を適用できます。`--exclude-tasks-file` か、`--exclude-task-ids`（カンマ区切り / 繰り返し指定）を使います。
 
