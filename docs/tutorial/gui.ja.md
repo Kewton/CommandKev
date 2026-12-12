@@ -2,7 +2,7 @@
 
 [English](gui.en.md) | 日本語
 
-ブラウザ GUI（`kev gui`）で、稼働状況の確認から圧縮の体感、エージェントへの接続、カスタムモデルの学習・評価までを一通り体験するチュートリアルです。リポジトリを新しくクローンし、空のワークスペースから始めて、この手順どおりに再現できます。
+ブラウザ GUI（`kev gui`）で、稼働状況の確認から圧縮の体感、エージェントへの接続、カスタムモデルの学習・評価までを一通り体験するチュートリアルです。新しくインストールした環境と空のワークスペースから始めて、この手順どおりに再現できます。
 
 - 画面のスクリーンショットは日本語 UI で撮影しています（英語版のチュートリアルは英語 UI）。
 - 操作クリップ（GIF）は日英共通で、英語 UI で撮影したものです。
@@ -42,21 +42,33 @@
 
 ## 2. インストールと起動
 
+CLI をインストールし、環境を確認して既定のプリセットをダウンロードし、GUI を開きます。
+
+```bash
+# Apple Silicon（MLX）
+uv tool install 'commandkev[mlx,server]'
+
+# Linux / Windows（NVIDIA CUDA または CPU）：PyTorch + transformers
+uv tool install 'commandkev[torch,server]'
+
+kev doctor            # Python・推論バックエンド・server extra・プリセット・ローカルポートを確認
+kev pull qwen3-0.6b   # 推論で使う公式プリセット（SHA-256 を検証）
+
+kev gui --model preset:qwen3-0.6b   # http://127.0.0.1:8081/ui/ をブラウザで開く
+```
+
+初回起動時は、プリセットで推論できるようになる前にベースモデル（約 1.2 GB）をダウンロードします。`kev pull` は小さなヘッドの重み（約 896 KB）をダウンロードして SHA-256 を検証します。GUI は **ホーム** で開き、試す（Playground）・モデル・接続ガイドの各画面は以下で説明します。
+
+`kev pull` で保存したプリセット（`~/.cache/commandkev/presets/`）は、`kev gui` を起動するとモデル一覧に自動で表示されます。先に GUI を開いてホームから有効化する場合は、`kev gui` を実行して「公式モデルを有効化」を押します（プリセット未取得のときだけ「qwen3-0.6b を有効化 (推奨)」と表示されます）。GUI を裏で動かす場合は `kev up --gui --model preset:qwen3-0.6b` を使います。`kev status` で URL とワークスペースを確認でき、`kev down` で停止します。
+
+**チェックアウトから使う場合（開発向け）：** ツールをインストールする代わりに、リポジトリをクローンして extras を同期します。
+
 ```bash
 git clone https://github.com/Kewton/CommandKev.git && cd CommandKev
 uv sync --extra mlx --extra torch --extra server   # Apple Silicon 以外は --extra torch --extra server
-
-# 推論で使う公式プリセット（qwen3-0.6b）をダウンロード（SHA-256 を検証）
-uv run kev pull qwen3-0.6b
-
-uv run kev gui            # http://127.0.0.1:8081/ui/ をブラウザで開く
 ```
 
-`kev pull` で保存したプリセット（`~/.cache/commandkev/presets/`）は、`kev gui` を起動するとモデル一覧に自動で表示されます。プリセットを読み込んだ状態で起動したい場合は、次のようにします（未ダウンロードなら自動でダウンロードします）。
-
-```bash
-uv run kev gui --model preset:qwen3-0.6b
-```
+以降のコマンドは `uv run` を付けて実行します（`uv run kev doctor`、`uv run kev pull qwen3-0.6b`、`uv run kev gui --model preset:qwen3-0.6b`）。
 
 主なオプション：
 
@@ -85,7 +97,7 @@ uv run kev gui --model preset:qwen3-0.6b
 
 ### 状態別ヒーローバナー
 
-- **モデル未選択（`heuristic`）**：オンボーディング用の警告バナーが出ます。「qwen3-0.6b を有効化 (推奨)」を押すと、未取得なら Pull を開始し、完了を検知してから自動で推論モデルに切り替えます（取得済みなら即切り替え）。「モデル一覧を見る」から手動で選ぶこともできます。
+- **モデル未選択（`heuristic`）**：オンボーディング用の警告バナーが出ます。「公式モデルを有効化」を押すと、未取得なら Pull を開始し、完了を検知してから自動で推論モデルに切り替えます（取得済みなら即切り替え）。プリセット未取得のときだけ「qwen3-0.6b を有効化 (推奨)」と表示されます。「モデル一覧を見る」から手動で選ぶこともできます。
 - **実モデル稼働中**：稼働モデル・backend・mode・backbone・API URL を表示し、「今すぐ試す」「接続方法を見る」「モデルを変更」のショートカットを出します。
 
 ### ライブ KPI（`GET /v1/kev/metrics`）
