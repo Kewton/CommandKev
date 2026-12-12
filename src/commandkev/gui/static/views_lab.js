@@ -30,6 +30,16 @@ function makeTabs(items) {
   return h("div", {}, bar, body);
 }
 
+async function submitOnce(e, fn) {
+  const btn = e.submitter;
+  if (btn) btn.disabled = true;
+  try {
+    await fn();
+  } finally {
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Datasets
 // ---------------------------------------------------------------------------
@@ -63,8 +73,14 @@ export const DataView = {
     this.refresh(ctx);
   },
 
+  unmount() {
+    this.root = null;
+    this.list = null;
+    this.createPanel = null;
+  },
+
   refresh(ctx) {
-    if (!this.list) return;
+    if (!this.root || !this.list) return;
     const rows = (ctx.store.datasets || []).map((d) => h("tr", { class: "clickable", onclick: () => this.openDrawer(ctx, d.name) },
       h("td", {}, h("strong", {}, d.name)),
       h("td", {}, badge(d.layout)),
@@ -145,40 +161,46 @@ export const DataView = {
 
   async submitSynthetic(ctx, e) {
     e.preventDefault();
-    const f = new FormData(e.target);
-    const job = await guarded(() => api("POST", "/datasets/synthetic", {
-      name: f.get("name"), num_tasks: Number(f.get("num_tasks")), seed: Number(f.get("seed")),
-      val_ratio: Number(f.get("val_ratio")), group_key: f.get("group_key"),
-      exclude_task_ids: this.excludeList(f.get("exclude")),
-    }), t("合成データの生成を開始しました"));
-    if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+    await submitOnce(e, async () => {
+      const f = new FormData(e.target);
+      const job = await guarded(() => api("POST", "/datasets/synthetic", {
+        name: f.get("name"), num_tasks: Number(f.get("num_tasks")), seed: Number(f.get("seed")),
+        val_ratio: Number(f.get("val_ratio")), group_key: f.get("group_key"),
+        exclude_task_ids: this.excludeList(f.get("exclude")),
+      }), t("合成データの生成を開始しました"));
+      if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+    });
   },
 
   async submitTraces(ctx, e) {
     e.preventDefault();
-    const f = new FormData(e.target);
-    const file = f.get("file");
-    const q = new URLSearchParams({ val_ratio: f.get("val_ratio"), group_key: f.get("group_key"), exclude_task_ids: f.get("exclude") || "" });
-    const job = await guarded(() => api("POST", `/datasets/${encodeURIComponent(f.get("name"))}/traces?${q}`, file, {
-      headers: { "content-type": "application/x-ndjson" },
-    }), t("アップロードしました。抽出ジョブを開始します"));
-    if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+    await submitOnce(e, async () => {
+      const f = new FormData(e.target);
+      const file = f.get("file");
+      const q = new URLSearchParams({ val_ratio: f.get("val_ratio"), group_key: f.get("group_key"), exclude_task_ids: f.get("exclude") || "" });
+      const job = await guarded(() => api("POST", `/datasets/${encodeURIComponent(f.get("name"))}/traces?${q}`, file, {
+        headers: { "content-type": "application/x-ndjson" },
+      }), t("アップロードしました。抽出ジョブを開始します"));
+      if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+    });
   },
 
   async submitCorpus(ctx, e) {
     e.preventDefault();
-    const f = new FormData(e.target);
-    const job = await guarded(() => api("POST", "/datasets/corpus", {
-      name: f.get("name"), dataset_id: f.get("dataset_id"), resolved: Number(f.get("resolved")),
-      unresolved: Number(f.get("unresolved")), seed: Number(f.get("seed")),
-      holdout_repos: this.excludeList(f.get("holdout")), exclude_task_ids: this.excludeList(f.get("exclude")),
-    }), t("コーパス構築を開始しました"));
-    if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+    await submitOnce(e, async () => {
+      const f = new FormData(e.target);
+      const job = await guarded(() => api("POST", "/datasets/corpus", {
+        name: f.get("name"), dataset_id: f.get("dataset_id"), resolved: Number(f.get("resolved")),
+        unresolved: Number(f.get("unresolved")), seed: Number(f.get("seed")),
+        holdout_repos: this.excludeList(f.get("holdout")), exclude_task_ids: this.excludeList(f.get("exclude")),
+      }), t("コーパス構築を開始しました"));
+      if (job) { this.createVisible = false; this.createPanel.hidden = true; await ctx.refresh(); }
+    });
   },
 
   async openDrawer(ctx, name) {
     const d = await guarded(() => api("GET", `/datasets/${encodeURIComponent(name)}`));
-    if (!d) return;
+    if (!d || !this.root) return;
     const splitSel = h("select", {}, d.splits.map((s) => h("option", { value: s.split }, splitLabel(s.split))));
     const files = ["span_train", "span_val", "span_test", "guard_train", "guard_val", "guard_test"];
     if (d.layout === "corpus") files.push("all_span", "all_guard");
@@ -216,7 +238,9 @@ export const DataView = {
 
   async remove(ctx, name) {
     if (!(await confirmDialog(t("データセット「{name}」を削除しますか？", { name }), { okLabel: t("削除"), danger: true }))) return;
+    if (!this.root) return;
     const ok = await guarded(() => api("DELETE", `/datasets/${encodeURIComponent(name)}`), t("削除しました"));
+    if (!this.root) return;
     if (ok) { ctx.closeDrawer(); await ctx.refresh(); }
   },
 };
@@ -284,7 +308,13 @@ export const TrainView = {
     this.renderProgress(ctx);
   },
 
+  unmount() {
+    this.root = null;
+    this.progress = null;
+  },
+
   refresh(ctx) {
+    if (!this.root) return;
     this.storeDatasets = ctx.store.datasets || [];
     this.storePresets = ctx.store.presets || [];
     this.fillOptions();
@@ -316,30 +346,34 @@ export const TrainView = {
       ? h("p", { class: "warnbox" }, t("このテンプレートは {backbone} を使用します。初回はバックボーンのダウンロードと特徴抽出に時間がかかります（進捗はジョブのログで確認できます）。", { backbone: meta.backbone_id }))
       : null);
     const p = await guarded(() => api("GET", `/presets/${encodeURIComponent(this.presetSel.value)}`));
-    if (p) this.presetInfo.textContent = p.yaml;
+    if (p && this.root) this.presetInfo.textContent = p.yaml;
   },
 
   async submit(ctx, e) {
     e.preventDefault();
-    const f = new FormData(this.form);
-    const overrides = {};
-    for (const k of ["epochs", "micro_batch_size", "seed"]) if (f.get(k)) overrides[k] = Number(f.get(k));
-    if (f.get("learning_rate")) overrides.learning_rate = Number(f.get("learning_rate"));
-    if (f.get("backend")) overrides.backend = f.get("backend");
-    const body = {
-      model_name: f.get("model_name"), dataset: f.get("dataset"), split: f.get("split") || ".", preset: f.get("preset"),
-      overrides, calibrate_after: f.get("calibrate_after") === "on", eval_after: f.get("eval_after") === "on",
-      eval_split: f.get("eval_split"), budget: Number(f.get("budget")),
-    };
-    const job = await guarded(() => api("POST", "/train", body), t("学習ジョブを開始しました"));
-    if (job) {
-      this.watching = { jobId: job.id, model: body.model_name };
-      await ctx.refresh();
-    }
+    const body = (() => {
+      const f = new FormData(this.form);
+      const overrides = {};
+      for (const k of ["epochs", "micro_batch_size", "seed"]) if (f.get(k)) overrides[k] = Number(f.get(k));
+      if (f.get("learning_rate")) overrides.learning_rate = Number(f.get("learning_rate"));
+      if (f.get("backend")) overrides.backend = f.get("backend");
+      return {
+        model_name: f.get("model_name"), dataset: f.get("dataset"), split: f.get("split") || ".", preset: f.get("preset"),
+        overrides, calibrate_after: f.get("calibrate_after") === "on", eval_after: f.get("eval_after") === "on",
+        eval_split: f.get("eval_split"), budget: Number(f.get("budget")),
+      };
+    })();
+    await submitOnce(e, async () => {
+      const job = await guarded(() => api("POST", "/train", body), t("学習ジョブを開始しました"));
+      if (job) {
+        this.watching = { jobId: job.id, model: body.model_name };
+        await ctx.refresh();
+      }
+    });
   },
 
   async renderProgress(ctx) {
-    if (!this.progress) return;
+    if (!this.root || !this.progress) return;
     const jobs = ctx.store.jobs || [];
     if (!this.watching) {
       const running = jobs.find((j) => j.kind === "train" && (j.state === "running" || j.state === "queued"));
@@ -358,6 +392,7 @@ export const TrainView = {
     const model = modelId
       ? await api("GET", "/models/" + String(modelId).split("/").map(encodeURIComponent).join("/")).catch(() => null)
       : null;
+    if (!this.root) return;
     replace(this.progress,
       h("div", { class: "row", style: "align-items:center;margin-bottom:10px" },
         h("strong", {}, job.title ?? job.id), badge(job.state), stepsView(job),
@@ -390,6 +425,9 @@ export const TrainView = {
 export const JobsView = {
   pendingId: null,
   openFor: null,
+  stream: "stdout",
+  drawerKey: null,
+  drawerToken: 0,
 
   mount(root, params, ctx) {
     this.root = root;
@@ -405,10 +443,19 @@ export const JobsView = {
     this.refresh(ctx);
   },
 
+  unmount() {
+    this.root = null;
+    this.list = null;
+    this.pendingId = null;
+    this.openFor = null;
+    this.drawerKey = null;
+    this.drawerToken += 1;
+  },
+
   refresh(ctx) {
-    if (!this.list) return;
+    if (!this.root || !this.list) return;
     const jobs = ctx.store.jobs || [];
-    const rows = jobs.map((j) => h("tr", { class: "clickable", onclick: () => { this.openFor = j.id; this.openDrawer(ctx, j.id); } },
+    const rows = jobs.map((j) => h("tr", { class: "clickable", onclick: () => this.openDrawer(ctx, j.id) },
       h("td", {}, badge(j.state)),
       h("td", {}, j.title ?? j.id, h("div", { class: "note" }, j.id)),
       h("td", {}, j.kind),
@@ -431,15 +478,37 @@ export const JobsView = {
 
     if (this.pendingId) {
       const id = this.pendingId;
-      this.pendingId = null;
-      this.openFor = id;
-      this.openDrawer(ctx, id);
+      if (jobs.some((j) => j.id === id)) {
+        this.pendingId = null;
+        this.openDrawer(ctx, id, this.stream);
+      }
+    }
+
+    if (this.openFor) {
+      const job = jobs.find((j) => j.id === this.openFor);
+      const drawerRoot = document.getElementById("drawer-root");
+      if (!job || !drawerRoot || !drawerRoot.firstChild) {
+        this.openFor = null;
+        this.drawerKey = null;
+      } else {
+        const active = job.state === "running" || job.state === "queued";
+        const key = `${job.id}|${job.state}|${this.stream}`;
+        if (active || key !== this.drawerKey) {
+          this.openDrawer(ctx, job.id, this.stream);
+        }
+      }
     }
   },
 
   async openDrawer(ctx, id, stream = "stdout") {
+    if (!this.root) return;
     const job = (ctx.store.jobs || []).find((j) => j.id === id);
     if (!job) return;
+    this.openFor = id;
+    this.stream = stream;
+    this.drawerKey = `${job.id}|${job.state}|${stream}`;
+    this.drawerToken += 1;
+    const token = this.drawerToken;
     const logEl = h("pre", { class: "log" }, t("読み込み中…"));
     const tabs = h("div", { class: "tabs" }, ["stdout", "stderr"].map((s) =>
       h("button", {
@@ -467,15 +536,29 @@ export const JobsView = {
         ? h("button", { class: "danger", type: "button", onclick: () => this.cancel(ctx, job.id) }, t("キャンセル"))
         : null,
     ].filter(Boolean);
-    openDrawer({ title: t("ジョブ: {title}", { title: job.title ?? job.id }), badges: [badge(job.state)], body, footer });
+    openDrawer({
+      title: t("ジョブ: {title}", { title: job.title ?? job.id }),
+      badges: [badge(job.state)],
+      body,
+      footer,
+      onClose: () => {
+        if (this.openFor === id) {
+          this.openFor = null;
+          this.drawerKey = null;
+        }
+      },
+    });
     const text = await api("GET", `/jobs/${encodeURIComponent(job.id)}/log?stream=${stream}&tail=200000`, undefined, { raw: true }).catch((e) => e.message);
+    if (!this.root || token !== this.drawerToken || this.openFor !== id) return;
     logEl.textContent = text || t("(空)");
     logEl.scrollTop = logEl.scrollHeight;
   },
 
   async cancel(ctx, id) {
     if (!(await confirmDialog(t("このジョブをキャンセルしますか？"), { danger: true }))) return;
+    if (!this.root) return;
     await guarded(() => api("POST", `/jobs/${encodeURIComponent(id)}/cancel`), t("キャンセルを要求しました"));
+    if (!this.root) return;
     await ctx.refresh();
   },
 };

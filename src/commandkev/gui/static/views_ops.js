@@ -20,20 +20,23 @@ function modelPath(id) {
 }
 
 function isPullJob(job) {
-  return job.state === "queued" || job.state === "running";
+  return job.kind === "preset.pull" && (job.state === "queued" || job.state === "running");
 }
 
 function pullJobFor(ctx, row) {
-  return ctx.activeJobs().find((j) => {
-    if (!isPullJob(j)) return false;
-    if (row.presetName) return j.target?.preset === row.presetName;
-    return j.target?.model === row.id;
-  });
+  if (!row.presetName) return undefined;
+  return ctx.activeJobs().find((j) => isPullJob(j) && j.target?.preset === row.presetName);
 }
 
 function pickRecommended(officialPresets) {
   const items = officialPresets || [];
   return items.find((p) => /qwen3[-.]?0?\.?6b/i.test(p.name)) ?? items[0] ?? null;
+}
+
+function fmtTokens(n) {
+  if (!Number.isFinite(n)) return "-";
+  if (Math.abs(n) < 1000) return String(Math.round(n));
+  return `${(n / 1000).toFixed(1)}k`;
 }
 
 // ---------------------------------------------------------------------------
@@ -49,36 +52,58 @@ export const HomeView = {
     this.render(ctx);
   },
 
+  unmount() {
+    this.root = null;
+  },
+
   refresh(ctx) {
     this.render(ctx);
   },
 
   async enableRecommended(ctx) {
-    if (this.busy) return;
+    if (this.busy || ctx.store.serving?.switching) return;
     const preset = pickRecommended(ctx.store.officialPresets);
     if (!preset) {
       toast(t("推奨モデルが見つかりません"), "err");
       return;
     }
     this.busy = true;
-    this.status = t("モデルを取得しています…");
+    this.status = preset.downloaded
+      ? t("モデルを切り替えています…")
+      : t("モデルを取得しています…");
     this.render(ctx);
     try {
       if (!preset.downloaded) {
-        await api("POST", `/official-presets/${encodeURIComponent(preset.name)}/pull`);
+        const active = ctx.activeJobs().find(
+          (j) => isPullJob(j) && j.target?.preset === preset.name,
+        );
+        if (!active) {
+          try {
+            await api("POST", `/official-presets/${encodeURIComponent(preset.name)}/pull`);
+          } catch (e) {
+            if (e.status !== 409) throw e;
+          }
+        }
         let ok = false;
+        let failure = null;
         for (let i = 0; i < 600; i++) {
           await sleep(1500);
+          if (!this.root) return;
           const list = await api("GET", "/official-presets");
           const current = list.find((p) => p.model_id === preset.model_id || p.name === preset.name);
           if (current && current.downloaded) { ok = true; break; }
           if (i > 2) {
             const jobs = await api("GET", "/jobs");
+            const failed = jobs.find(
+              (j) => j.target?.preset === preset.name && (j.state === "failed" || j.state === "cancelled"),
+            );
+            if (failed) { failure = failed.error || failed.state; break; }
             const running = jobs.some((j) => isPullJob(j) && j.target?.preset === preset.name);
             if (!running) break;
           }
         }
-        if (!ok) throw new Error(preset.name);
+        if (!ok) throw new Error(failure || preset.name);
+        if (!this.root) return;
         this.status = t("モデルを取得しました。切り替えます…");
         this.render(ctx);
       }
@@ -89,7 +114,7 @@ export const HomeView = {
     } finally {
       this.busy = false;
       this.status = null;
-      await ctx.refresh();
+      if (this.root) await ctx.refresh();
     }
   },
 
@@ -99,6 +124,7 @@ export const HomeView = {
     const serving = store.serving;
     const metrics = store.metrics;
     const isHeuristic = !serving?.model_id;
+    const switching = Boolean(serving?.switching);
     const tokensIn = metrics?.tokens_in ?? 0;
     const tokensOut = metrics?.tokens_out ?? 0;
     const saved = Math.max(0, tokensIn - tokensOut);
@@ -111,21 +137,45 @@ export const HomeView = {
     const active = metrics?.active_sessions ?? 0;
     const recommended = pickRecommended(store.officialPresets);
     const baseUrl = serving?.base_url ?? location.origin;
+    const hasMetrics = metrics !== null;
+    const hasRequests = hasMetrics && requests > 0;
+    const hasTokens = hasMetrics && tokensIn > 0;
+    const dash = "—";
+
+    const switchError = serving?.switch?.status === "error"
+      ? h("div", { class: "alert warn", style: "border-color:var(--err);color:var(--err)" },
+        t("切り替えに失敗しました（{target}）: {error}", {
+          target: serving.switch.target ?? "heuristic",
+          error: serving.switch.error ?? "-",
+        }))
+      : null;
+    const trainingWarn = serving?.training_active
+      ? h("div", { class: "alert warn" }, t("学習系ジョブが実行中です。同一マシンでの推論は GPU を奪い合うため遅くなる可能性があります。"))
+      : null;
+
+    const switchProgress = switching
+      ? h("p", { class: "note" },
+        t("「{target}」に切り替え中です（{d}）。この間の推論はヒューリスティックで応答します。", {
+          target: serving?.switch?.target ?? "heuristic",
+          d: fmtDuration(serving?.switch?.started_at),
+        }))
+      : null;
 
     const hero = isHeuristic
       ? h("section", { class: "hero-banner warn" },
         h("div", {},
           h("h2", {}, t("モデル未選択（ヒューリスティックで応答中）")),
-          h("p", {}, t("公式モデル qwen3-0.6b を有効にすると、約 42ms でツール出力を最大 ~80% 圧縮し、Guard v2 の Soft Nudge が高精度に動作します。")),
+          h("p", {}, t("公式モデル qwen3-0.6b を有効にすると、Apple Silicon（MLX）での実測で約 42ms のレイテンシでツール出力を圧縮し、Guard v2 の Soft Nudge が高精度に動作します。")),
+          switchProgress,
           this.status ? h("p", { class: "note" }, this.status) : null,
         ),
         h("div", { class: "row" },
           h("button", {
             class: "primary",
             type: "button",
-            disabled: this.busy,
+            disabled: this.busy || switching,
             onclick: () => this.enableRecommended(ctx),
-          }, this.busy ? t("切替中…") : (recommended && recommended.downloaded
+          }, this.busy || switching ? t("切替中…") : (recommended && recommended.downloaded
             ? t("公式モデルを有効化")
             : t("qwen3-0.6b を有効化 (推奨)"))),
           h("button", { type: "button", onclick: () => ctx.go("#models") }, t("モデル一覧を見る")),
@@ -141,9 +191,7 @@ export const HomeView = {
           ),
           h("h2", {}, `Fast Signal Lane — ${baseUrl}/v1/kev`),
           h("p", {}, `Backbone: ${serving.health?.backbone_id ?? "-"} · Fail-Open timeout ${fmtNum(serving.timeout_ms)}ms · APC Prefix Cache safe`),
-          serving.switching && serving.switch?.target
-            ? h("p", { class: "note" }, t("切替中: {target}（{d}）", { target: serving.switch.target, d: fmtDuration(serving.switch.started_at) }))
-            : null,
+          switchProgress,
         ),
         h("div", { class: "row" },
           h("button", { class: "primary", type: "button", onclick: () => ctx.go("#playground") }, t("今すぐ試す")),
@@ -155,33 +203,43 @@ export const HomeView = {
     const kpis = h("div", { class: "kpi-grid" },
       h("div", { class: "kpi-card" },
         h("span", { class: "kpi-label" }, t("トークン削減率")),
-        h("span", { class: "kpi-value ok" }, isHeuristic ? "—" : `-${reduction.toFixed(1)}%`),
-        h("span", { class: "kpi-sub" }, isHeuristic
-          ? t("モデル有効化後に計測開始")
-          : t("{saved}k トークン節約（{in}k → {out}k）", {
-            saved: (saved / 1000).toFixed(1), in: (tokensIn / 1000).toFixed(0), out: (tokensOut / 1000).toFixed(0),
-          })),
+        h("span", { class: "kpi-value ok" }, hasTokens ? `-${reduction.toFixed(1)}%` : dash),
+        h("span", { class: "kpi-sub" }, hasTokens
+          ? t("{saved} トークン節約（{in} → {out}）", {
+            saved: fmtTokens(saved), in: fmtTokens(tokensIn), out: fmtTokens(tokensOut),
+          })
+          : dash),
       ),
       h("div", { class: "kpi-card" },
         h("span", { class: "kpi-label" }, t("推論レイテンシ")),
-        h("span", { class: "kpi-value" }, isHeuristic ? "1.2 ms" : `${fmtNum(metrics?.kev_latency_p50_ms ?? 0)} ms`),
-        h("span", { class: "kpi-sub" }, isHeuristic
-          ? t("Heuristic（ルールベース）")
-          : t("p50 / p95 {p95} ms", { p95: fmtNum(metrics?.kev_latency_p95_ms ?? 0) })),
+        h("span", { class: "kpi-value" }, hasRequests ? `${fmtNum(metrics.kev_latency_p50_ms ?? 0)} ms` : dash),
+        h("span", { class: "kpi-sub" }, hasRequests
+          ? (isHeuristic
+            ? t("Heuristic（ルールベース） · p50 / p95 {p95} ms", { p95: fmtNum(metrics.kev_latency_p95_ms ?? 0) })
+            : t("p50 / p95 {p95} ms", { p95: fmtNum(metrics.kev_latency_p95_ms ?? 0) }))
+          : dash),
       ),
       h("div", { class: "kpi-card" },
         h("span", { class: "kpi-label" }, t("総リクエスト / Fail-Open")),
-        h("span", { class: "kpi-value" }, requests.toLocaleString()),
-        h("span", { class: "kpi-sub" }, t("Fallback {n} ({pct}%)", { n: fallbacks, pct: fallbackPct.toFixed(1) })),
+        h("span", { class: "kpi-value" }, hasRequests ? requests.toLocaleString() : dash),
+        h("span", { class: "kpi-sub" }, hasRequests
+          ? t("Fallback {n} ({pct}%)", { n: fallbacks, pct: fallbackPct.toFixed(1) })
+          : dash),
       ),
       h("div", { class: "kpi-card" },
         h("span", { class: "kpi-label" }, t("Guard v2 Soft Nudge")),
-        h("span", { class: "kpi-value" }, String(nudges)),
-        h("span", { class: "kpi-sub" }, t("再発 {n} · 停滞 {m}", {
-          n: metrics?.advisory_semantic_repeat ?? 0, m: metrics?.advisory_stagnation ?? 0,
-        })),
+        h("span", { class: "kpi-value" }, hasRequests ? String(nudges) : dash),
+        h("span", { class: "kpi-sub" }, hasRequests
+          ? t("再発 {n} · 停滞 {m}", {
+            n: metrics.advisory_semantic_repeat ?? 0, m: metrics.advisory_stagnation ?? 0,
+          })
+          : dash),
       ),
     );
+
+    const heuristicNote = isHeuristic && hasMetrics
+      ? h("p", { class: "note" }, t("現在は heuristic（ルールベース）で応答しており、以下はその実測値です。"))
+      : null;
 
     const quickstart = panel(t("クイックスタート"), t("3 ステップで CommandKev の効果を体感・導入できます"),
       h("div", { class: "steps-grid" },
@@ -191,8 +249,8 @@ export const HomeView = {
           h("p", {}, t("推奨の qwen3-0.6b（896 KB アダプタ）を自動取得して推論にセットします。")),
           !isHeuristic
             ? badge(t("推論中: {name}", { name: serving.model_id }), "ok")
-            : h("button", { class: "primary small", type: "button", disabled: this.busy, onclick: () => this.enableRecommended(ctx) },
-              this.busy ? t("切替中…") : t("公式モデルを有効化")),
+            : h("button", { class: "primary small", type: "button", disabled: this.busy || switching, onclick: () => this.enableRecommended(ctx) },
+              this.busy || switching ? t("切替中…") : t("公式モデルを有効化")),
         ),
         h("div", { class: "step-card" },
           h("div", { class: "step-num" }, "STEP 2"),
@@ -203,7 +261,7 @@ export const HomeView = {
         h("div", { class: "step-card" },
           h("div", { class: "step-num" }, "STEP 3"),
           h("h3", {}, t("3. エージェントへ接続")),
-          h("p", {}, t("Claude Code なら 1 コマンド、独自エージェントなら Python クライアント数行で接続できます。")),
+          h("p", {}, t("Claude Code なら 2 コマンド、独自エージェントなら Python クライアント数行で接続できます。")),
           h("button", { class: "small", type: "button", onclick: () => ctx.go("#integrate") }, t("接続方法を見る")),
         ),
       ),
@@ -236,8 +294,11 @@ export const HomeView = {
     );
 
     replace(this.root,
+      switchError,
+      trainingWarn,
       hero,
       metrics ? null : h("div", { class: "alert warn" }, t("メトリクスを取得できませんでした（画面はそのまま使えます）")),
+      heuristicNote,
       kpis,
       quickstart,
       sessionsPanel,
@@ -254,15 +315,19 @@ function scenario(key) {
 }
 
 function scenarioLabel(key) {
-  if (key === "pytest") return t("大規模 pytest ログ（圧縮を体感）");
-  if (key === "grep") return t("grep 検索ノイズ（関連行を抽出）");
-  return t("エラー繰り返し（Guard v2 Nudge 体感）");
+  switch (key) {
+    case "pytest": return t("大規模 pytest ログ（圧縮を体感）");
+    case "grep": return t("grep 検索ノイズ（関連行を抽出）");
+    case "nudge": return t("エラー繰り返し（Guard v2 Nudge 体感）");
+    default: return key;
+  }
 }
 
 export const PlaygroundView = {
   tab: "post",
   scenarioKey: "pytest",
   running: false,
+  replaying: false,
   error: null,
   last: null,
   guard: null,
@@ -272,6 +337,11 @@ export const PlaygroundView = {
   mount(root, params, ctx) {
     this.root = root;
     this.render(ctx);
+  },
+
+  unmount() {
+    this.root = null;
+    this.replaying = false;
   },
 
   refresh() {
@@ -303,6 +373,11 @@ export const PlaygroundView = {
     const sc = scenario(key);
     this.scenarioKey = key;
     this.sessionId = key === "nudge" ? "playground-nudge" : "playground-demo";
+    this.last = null;
+    this.error = null;
+    for (const [chipKey, btn] of this.chipButtons || []) {
+      btn.classList.toggle("active", chipKey === key);
+    }
     this.intentInput.value = sc.intent;
     this.budgetInput.value = String(sc.token_budget);
     this.sourceSel.value = sc.source_type;
@@ -321,17 +396,23 @@ export const PlaygroundView = {
       token_budget: Number(this.budgetInput.value),
       tool_name: this.toolInput.value,
       is_error: this.errorCheck.checked,
+      update_session: Boolean(this.updateSession?.checked),
     };
   },
 
   renderPost(ctx, tabs) {
     const sc = scenario(this.scenarioKey);
+    this.chipButtons = new Map();
     const chips = h("div", { class: "chips" },
-      SCENARIOS.map((s) => h("button", {
-        type: "button",
-        class: `chip ${this.scenarioKey === s.key ? "active" : ""}`,
-        onclick: () => { this.applyScenario(s.key); this.runCompression(ctx); },
-      }, scenarioLabel(s.key))),
+      SCENARIOS.map((s) => {
+        const btn = h("button", {
+          type: "button",
+          class: `chip ${this.scenarioKey === s.key ? "active" : ""}`,
+          onclick: () => { this.applyScenario(s.key); this.runCompression(ctx); },
+        }, scenarioLabel(s.key));
+        this.chipButtons.set(s.key, btn);
+        return btn;
+      }),
     );
 
     this.intentInput = h("input", { name: "intent", value: sc.intent });
@@ -341,6 +422,7 @@ export const PlaygroundView = {
     this.toolInput = h("input", { name: "tool_name", value: sc.tool_name });
     this.errorCheck = h("input", { name: "is_error", type: "checkbox", checked: sc.is_error });
     this.sessionInput = h("input", { name: "session_id", value: this.sessionId });
+    this.updateSession = h("input", { name: "update_session", type: "checkbox" });
     this.textArea = h("textarea", { name: "raw_text", rows: 10 }, sc.raw_text);
     this.runButton = h("button", { class: "primary", type: "button", onclick: () => this.runCompression(ctx) }, t("圧縮を実行"));
     this.resultBox = h("div", { class: "playground-result" });
@@ -354,9 +436,17 @@ export const PlaygroundView = {
         h("label", { class: "field", style: "flex:1 1 110px" }, t("トークン予算"), this.budgetInput),
         h("label", { class: "field", style: "flex:1 1 130px" }, t("ログ種別"), this.sourceSel),
         h("label", { class: "field", style: "flex:1 1 110px" }, t("ツール名"), this.toolInput),
-        h("label", { class: "field", style: "flex:1 1 130px" }, t("セッション ID"), this.sessionInput),
       ),
       h("label", { class: "inline", style: "margin-bottom:10px" }, this.errorCheck, t("エラー出力として扱う")),
+      h("details", { class: "disclosure" },
+        h("summary", {}, t("詳細オプション")),
+        h("div", { class: "disclosure-body" },
+          h("div", { class: "row" },
+            h("label", { class: "field" }, t("セッション ID"), this.sessionInput),
+            h("label", { class: "inline" }, this.updateSession, t("セッション更新")),
+          ),
+        ),
+      ),
       h("label", { class: "field", style: "margin-bottom:10px" }, t("ツール出力 (Before)"), this.textArea),
       h("div", { class: "row", style: "align-items:center;margin-bottom:12px" }, this.runButton, this.statusBox),
       this.resultBox,
@@ -366,13 +456,15 @@ export const PlaygroundView = {
   },
 
   renderResult(ctx) {
-    if (!this.resultBox) return;
+    if (!this.resultBox || !this.root) return;
     if (this.error) {
       replace(this.resultBox, h("p", { class: "warnbox" }, this.error));
       return;
     }
     if (!this.last) {
-      replace(this.resultBox, h("p", { class: "note" }, t("シナリオを選んで 1 クリック実行")));
+      const nodes = [h("p", { class: "note" }, t("シナリオを選んで 1 クリック実行"))];
+      if (this.scenarioKey === "nudge") nodes.push(this.nudgePanel(ctx, null));
+      replace(this.resultBox, ...nodes);
       return;
     }
     const { data, rtt, body } = this.last;
@@ -419,17 +511,7 @@ export const PlaygroundView = {
       ),
     );
 
-    const nudgePanel = this.scenarioKey === "nudge"
-      ? h("div", { class: "panel", style: "background:var(--panel-subtle);margin-top:12px" },
-        h("div", { class: "row", style: "align-items:center;margin-bottom:8px" },
-          badge(t("連続失敗: {n} / 3", { n: advisory?.consecutive_same_error ?? 0 }), advisory?.trigger && advisory.trigger !== "none" ? "warn" : ""),
-          h("button", { type: "button", class: "small", disabled: this.running, onclick: () => this.replayNudge(ctx) }, t("3 回続けて実行（Nudge を再現）")),
-          h("button", { type: "button", class: "small", onclick: () => this.resetSession(ctx) }, t("セッションをリセット")),
-        ),
-        h("p", { class: "note", style: "margin:0" }, t("同じセッションでエラーを送り続けると、3 回目に Guard v2 の Soft Nudge が返ります。")),
-        data.mode === "shadow" ? h("p", { class: "note", style: "margin:6px 0 0" }, t("shadow モードでは Nudge は返りません（ログにだけ記録されます）。")) : null,
-      )
-      : null;
+    const nudgePanel = this.scenarioKey === "nudge" ? this.nudgePanel(ctx, data) : null;
 
     const spanRows = [...spans].sort((a, b) => b.ranking_score - a.ranking_score).map((sp) => h("tr", { style: sp.selected ? "" : "opacity:0.5" },
       h("td", {}, sp.protected ? [badge(t("保護"), "err"), " "] : null, sp.selected ? badge(t("選択"), "ok") : badge(t("除外"), "")),
@@ -476,8 +558,21 @@ export const PlaygroundView = {
     );
   },
 
+  nudgePanel(ctx, data) {
+    const advisory = data?.advisory;
+    return h("div", { class: "panel", style: "background:var(--panel-subtle);margin-top:12px" },
+      h("div", { class: "row", style: "align-items:center;margin-bottom:8px" },
+        badge(t("連続失敗: {n} / 3", { n: advisory?.consecutive_same_error ?? 0 }), advisory?.trigger && advisory.trigger !== "none" ? "warn" : ""),
+        h("button", { type: "button", class: "small", disabled: this.running || this.replaying, onclick: () => this.replayNudge(ctx) }, t("3 回続けて実行（Nudge を再現）")),
+        h("button", { type: "button", class: "small", disabled: this.running || this.replaying, onclick: () => this.resetSession(ctx) }, t("セッションをリセット")),
+      ),
+      h("p", { class: "note", style: "margin:0" }, t("同じセッションでエラーを送り続けると、3 回目に Guard v2 の Soft Nudge が返ります。")),
+      data?.mode === "shadow" ? h("p", { class: "note", style: "margin:6px 0 0" }, t("shadow モードでは Nudge は返りません（ログにだけ記録されます）。")) : null,
+    );
+  },
+
   async runCompression(ctx, { body = null } = {}) {
-    if (this.running) return;
+    if (this.running || !this.root) return;
     const payload = body ?? this.payload();
     if (!payload.raw_text || !String(payload.raw_text).trim()) {
       toast(t("入力が空です。シナリオを選ぶか、ツール出力を貼り付けてください。"), "err");
@@ -506,12 +601,20 @@ export const PlaygroundView = {
   },
 
   async replayNudge(ctx) {
-    if (this.running) return;
-    this.applyScenario("nudge");
-    await this.resetSession(ctx, { silent: true });
-    for (let i = 0; i < 3; i++) {
-      await this.runCompression(ctx);
-      await sleep(300);
+    if (this.running || this.replaying) return;
+    this.replaying = true;
+    try {
+      this.applyScenario("nudge");
+      await this.resetSession(ctx, { silent: true });
+      for (let i = 0; i < 3; i++) {
+        if (!this.root) break;
+        await this.runCompression(ctx);
+        if (!this.root) break;
+        await sleep(300);
+      }
+    } finally {
+      this.replaying = false;
+      if (this.root) this.renderResult(ctx);
     }
   },
 
@@ -520,6 +623,7 @@ export const PlaygroundView = {
     if (!sid) return;
     try {
       await kev("DELETE", `/v1/kev/sessions/${encodeURIComponent(sid)}`);
+      if (!this.root) return;
       this.last = null;
       this.error = null;
       this.renderResult(ctx);
@@ -544,7 +648,10 @@ export const PlaygroundView = {
     this.eventText = h("input", { name: "event_text", value: "pytest tests/unit/test_calc.py" });
     this.eventError = h("input", { name: "event_error", placeholder: "ZeroDivisionError" });
     this.eventTargets = h("input", { name: "event_targets", placeholder: "src/calc.py" });
-    this.eventResult = h("pre", {}, t("実行すると curl 例を表示します"));
+    this.eventResult = h("pre", {}, "");
+    this.guardButton = h("button", { class: "primary", type: "button", onclick: () => this.runGuard(ctx) }, t("guard を試す"));
+    this.eventSendButton = h("button", { type: "button", onclick: () => this.sendEvent(ctx) }, t("イベント送信"));
+    this.eventDeleteButton = h("button", { type: "button", class: "danger", onclick: () => this.deleteSession(ctx) }, t("セッション削除"));
 
     const guardCurlBox = h("div");
     const eventCurlBox = h("div");
@@ -569,7 +676,7 @@ export const PlaygroundView = {
           h("div", { class: "row", style: "margin-bottom:10px" },
             h("label", { class: "field" }, t("session_id（任意）"), this.guardSession),
             h("label", { class: "field" }, "head_name", this.guardHead),
-            h("button", { class: "primary", type: "button", onclick: () => this.runGuard(ctx) }, t("guard を試す")),
+            this.guardButton,
           ),
           this.guardResult,
           h("details", { class: "disclosure" },
@@ -589,8 +696,8 @@ export const PlaygroundView = {
             h("label", { class: "field" }, t("target_files（カンマ区切り）"), this.eventTargets),
           ),
           h("div", { class: "row", style: "margin-bottom:10px" },
-            h("button", { type: "button", onclick: () => this.sendEvent(ctx) }, t("イベント送信")),
-            h("button", { type: "button", class: "danger", onclick: () => this.deleteSession(ctx) }, t("セッション削除")),
+            this.eventSendButton,
+            this.eventDeleteButton,
           ),
           this.eventResult,
           h("details", { class: "disclosure" },
@@ -603,6 +710,7 @@ export const PlaygroundView = {
   },
 
   async runGuard(ctx) {
+    if (!this.root) return;
     const failed = this.guardFailed.value.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
       const [action, error_type = "", error_message = ""] = line.split("|").map((x) => x.trim());
       return { action, error_type, error_message };
@@ -616,8 +724,10 @@ export const PlaygroundView = {
     };
     if (this.guardSession.value.trim()) body.session_id = this.guardSession.value.trim();
     replace(this.guardCurlBox, codeBox("POST /v1/kev/guard", curlFor("POST", `${this.baseUrl(ctx)}/v1/kev/guard`, body)));
+    if (this.guardButton) this.guardButton.disabled = true;
     try {
       const { data, rtt } = await kev("POST", "/v1/kev/guard", body);
+      if (!this.root) return;
       const sig = data.signal;
       replace(this.guardResult,
         responseMeta(data, rtt),
@@ -637,12 +747,21 @@ export const PlaygroundView = {
         )),
       );
     } catch (e) {
+      if (!this.root) return;
       replace(this.guardResult, h("p", { class: "warnbox" }, t("guard の実行に失敗しました: {msg}", { msg: e.message })));
+    } finally {
+      if (this.guardButton) this.guardButton.disabled = false;
     }
   },
 
   async sendEvent(ctx) {
-    const sid = encodeURIComponent(this.eventSession.value.trim());
+    if (!this.root) return;
+    const sidRaw = this.eventSession.value.trim();
+    if (!sidRaw) {
+      toast(t("session_id を入力してください"), "err");
+      return;
+    }
+    const sid = encodeURIComponent(sidRaw);
     const body = {
       event_type: this.eventType.value,
       text: this.eventText.value,
@@ -650,26 +769,42 @@ export const PlaygroundView = {
       target_files: csv(this.eventTargets.value),
     };
     replace(this.eventCurlBox, codeBox(`POST /v1/kev/sessions/${sid}/events`, curlFor("POST", `${this.baseUrl(ctx)}/v1/kev/sessions/${sid}/events`, body)));
+    if (this.eventSendButton) this.eventSendButton.disabled = true;
     try {
       const { data } = await kev("POST", `/v1/kev/sessions/${sid}/events`, body);
+      if (!this.root) return;
       this.eventResult.textContent = JSON.stringify(data, null, 2);
       toast(t("イベントを送信しました"));
     } catch (e) {
+      if (!this.root) return;
       this.eventResult.textContent = e.message;
       toast(t("イベント送信に失敗しました: {msg}", { msg: e.message }), "err");
+    } finally {
+      if (this.eventSendButton) this.eventSendButton.disabled = false;
     }
   },
 
   async deleteSession(ctx) {
-    const sid = encodeURIComponent(this.eventSession.value.trim());
+    const sidRaw = this.eventSession.value.trim();
+    if (!sidRaw) {
+      toast(t("session_id を入力してください"), "err");
+      return;
+    }
+    const sid = encodeURIComponent(sidRaw);
     if (!(await confirmDialog(t("セッションを削除しますか？"), { okLabel: t("削除"), danger: true }))) return;
+    if (!this.root) return;
+    if (this.eventDeleteButton) this.eventDeleteButton.disabled = true;
     try {
       const { data } = await kev("DELETE", `/v1/kev/sessions/${sid}`);
+      if (!this.root) return;
       this.eventResult.textContent = JSON.stringify(data, null, 2);
       toast(t("セッションを削除しました"));
     } catch (e) {
+      if (!this.root) return;
       this.eventResult.textContent = e.message;
       toast(e.message, "err");
+    } finally {
+      if (this.eventDeleteButton) this.eventDeleteButton.disabled = false;
     }
   },
 };
@@ -686,6 +821,10 @@ export const IntegrateView = {
     this.root = root;
     this.base = null;
     this.render(ctx);
+  },
+
+  unmount() {
+    this.root = null;
   },
 
   refresh(ctx) {
@@ -769,17 +908,23 @@ export const IntegrateView = {
 // ---------------------------------------------------------------------------
 
 function unifiedRows(store) {
-  const official = (store.officialPresets || []).map((p) => ({
-    id: p.model_id,
-    name: p.name,
-    kind: "official",
-    readOnly: true,
-    backbone: p.backbone_id,
-    description: p.description,
-    downloaded: Boolean(p.downloaded),
-    presetName: p.name,
-    model: (store.models || []).find((m) => m.id === p.model_id) ?? null,
-  }));
+  const official = (store.officialPresets || []).map((p) => {
+    const model = (store.models || []).find((m) => m.id === p.model_id) ?? null;
+    return {
+      id: p.model_id,
+      name: p.name,
+      kind: "official",
+      readOnly: true,
+      backbone: p.backbone_id,
+      description: p.description,
+      downloaded: Boolean(p.downloaded),
+      presetName: p.name,
+      model,
+      status: model?.status ?? (p.downloaded ? "ready" : "incomplete"),
+      origin: null,
+      metrics: model?.metrics ?? null,
+    };
+  });
   const seen = new Set(official.map((r) => r.id));
   const workspace = (store.models || [])
     .filter((m) => !seen.has(m.id))
@@ -789,12 +934,45 @@ function unifiedRows(store) {
       kind: m.source === "preset" ? "official" : "workspace",
       readOnly: m.source === "preset",
       backbone: m.backbone_id,
-      description: m.origin ? `${m.origin}` : "",
+      description: "",
       downloaded: Boolean(m.has_weights),
       presetName: null,
       model: m,
+      status: m.status,
+      origin: m.origin ?? null,
+      metrics: m.metrics ?? null,
     }));
   return [...official, ...workspace];
+}
+
+function modelHeadline(row) {
+  const metrics = row.metrics || {};
+  const pick = ["recall_at_budget", "guard_f1", "guard_fpr", "span_ece"];
+  const parts = [];
+  for (const name of pick) {
+    const key = metrics[name] !== undefined
+      ? name
+      : Object.keys(metrics).find((k) => k.split(".").pop() === name);
+    if (key !== undefined) parts.push(`${name}=${fmtNum(metrics[key])}`);
+  }
+  return parts.join("  ");
+}
+
+function statusBadgeFor(row, { serving, pulling }) {
+  if (serving) return badge(t("推論中"), "info");
+  if (row.kind === "official") {
+    if (pulling) return badge(t("Pull 中…"), "warn");
+    return row.downloaded ? badge(t("取得済み"), "ok") : badge(t("未取得"));
+  }
+  return badge(row.status ?? (row.downloaded ? "ready" : "incomplete"));
+}
+
+function modelKindBadge(row) {
+  if (row.kind === "official") return badge("Official");
+  if (row.origin && !["synthetic", "traces"].includes(row.origin)) {
+    return badge(t("取込: {origin}", { origin: row.origin }), "warn");
+  }
+  return badge("Workspace", "info");
 }
 
 function calibrationTable(calibration) {
@@ -815,25 +993,63 @@ function calibrationTable(calibration) {
 export const ModelsView = {
   filter: "all",
   pendingId: null,
-  rendered: false,
   busySwitch: false,
   busyPulling: new Set(),
+  backend: "auto",
+  openDrawerId: null,
+  openRow: null,
+  drawerBusy: false,
+  drawerLoading: false,
+  pendingDrawerRefresh: false,
+  switchTarget: null,
+  switchStarted: null,
 
   mount(root, params, ctx) {
     this.root = root;
     this.pendingId = params.get("id");
+    if (!["auto", "mlx", "torch"].includes(this.backend)) this.backend = "auto";
     this.render(ctx);
   },
 
+  unmount() {
+    this.root = null;
+    this.pendingId = null;
+    this.openDrawerId = null;
+    this.openRow = null;
+    this.drawerBusy = false;
+    this.drawerLoading = false;
+    this.pendingDrawerRefresh = false;
+    this.busySwitch = false;
+    this.switchTarget = null;
+    this.switchStarted = null;
+  },
+
   refresh(ctx) {
+    if (!this.root) return;
     this.render(ctx);
     if (this.pendingId) {
       const row = unifiedRows(ctx.store).find((r) => r.id === this.pendingId);
       if (row) {
-        const id = this.pendingId;
         this.pendingId = null;
         this.openDrawer(ctx, row);
-        if (id !== row.id) this.pendingId = id;
+        return;
+      }
+    }
+    if (this.drawerLoading) return;
+    const drawerRoot = document.getElementById("drawer-root");
+    if (this.openDrawerId) {
+      if (!drawerRoot || !drawerRoot.firstChild) {
+        this.openDrawerId = null;
+        this.openRow = null;
+        this.drawerBusy = false;
+      } else {
+        const busy = ctx.activeJobs().some((j) => j.target?.model === this.openDrawerId);
+        if (this.pendingDrawerRefresh || busy !== this.drawerBusy) {
+          this.pendingDrawerRefresh = false;
+          this.drawerBusy = busy;
+          const row = unifiedRows(ctx.store).find((r) => r.id === this.openDrawerId);
+          if (row) this.openDrawer(ctx, row);
+        }
       }
     }
   },
@@ -845,72 +1061,87 @@ export const ModelsView = {
     const filtered = rows.filter((r) => this.filter === "all"
       || (this.filter === "official" ? r.kind === "official" : r.kind !== "official"));
     const switching = Boolean(store.serving?.switching) || this.busySwitch;
-    const switchTarget = store.serving?.switch?.target;
-    const switchStarted = store.serving?.switch?.started_at;
-    const activePulls = rows.map((r) => ({ row: r, job: pullJobFor(ctx, r) })).filter((x) => x.job);
+    const switchTarget = this.switchTarget ?? store.serving?.switch?.target;
+    const switchStarted = this.switchStarted ?? store.serving?.switch?.started_at;
+    const activePulls = rows
+      .map((r) => ({ row: r, job: pullJobFor(ctx, r) }))
+      .filter((x) => x.job);
 
-    const banner = switching || activePulls.length
-      ? h("div", { class: "alert warn" },
-        switching
-          ? h("div", {},
-            t("切替中: {target}（{d}）", { target: switchTarget ?? "heuristic", d: fmtDuration(switchStarted) }),
-            " ",
-            h("a", { href: "#jobs" }, t("ジョブログを見る")))
-          : null,
-        ...activePulls.map(({ row, job }) => h("div", {},
-          t("Pull 中: {name}（{d}）", { name: row.name, d: fmtDuration(job.started_at) }),
-          " ",
-          h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る")))),
-      )
-      : null;
+    const banners = [];
+    if (store.serving?.switch?.status === "error") {
+      banners.push(h("div", { class: "alert warn", style: "border-color:var(--err);color:var(--err)" },
+        t("切り替えに失敗しました（{target}）: {error}", {
+          target: store.serving.switch.target ?? "heuristic",
+          error: store.serving.switch.error ?? "-",
+        })));
+    }
+    if (store.serving?.training_active) {
+      banners.push(h("div", { class: "alert warn" },
+        t("学習系ジョブが実行中です。同一マシンでの推論は GPU を奪い合うため遅くなる可能性があります。")));
+    }
+    if (switching) {
+      banners.push(h("div", { class: "alert warn" },
+        t("切替中: {target}（{d}）", { target: switchTarget ?? "heuristic", d: fmtDuration(switchStarted) })));
+    }
+    for (const { row, job } of activePulls) {
+      banners.push(h("div", { class: "alert warn" },
+        t("Pull 中: {name}（{d}）", { name: row.name, d: fmtDuration(job.started_at) }),
+        " ",
+        h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る"))));
+    }
+
+    const backendSel = h("select", { name: "backend", style: "width:auto" },
+      ["auto", "mlx", "torch"].map((v) => h("option", { value: v, selected: this.backend === v }, v)));
+    backendSel.addEventListener("change", (e) => { this.backend = e.target.value; });
+    const releaseDisabled = !store.serving?.model_id || switching;
+    const toolbar = h("div", { class: "row", style: "align-items:flex-end;margin-bottom:12px" },
+      h("label", { class: "field", style: "flex:0 1 160px" }, t("推論バックエンド"), backendSel),
+      h("button", { type: "button", disabled: releaseDisabled, onclick: () => this.release(ctx) }, t("heuristic に戻す")),
+      h("button", { type: "button", onclick: () => this.openImport(ctx) }, `+ ${t("Colab 等からモデルを取り込む")}`),
+    );
 
     const tableRows = filtered.map((row) => {
       const serving = store.serving?.model_id === row.id;
       const job = pullJobFor(ctx, row);
       const pulling = Boolean(job) || this.busyPulling.has(row.id);
-      const status = serving
-        ? badge(t("推論中"), "info")
-        : pulling
-          ? badge(t("Pull 中…"), "warn")
-          : row.downloaded
-            ? badge(t("取得済み"), "ok")
-            : badge(t("未取得"));
-      const action = serving
-        ? badge("Active", "ok")
-        : row.downloaded
-          ? h("button", {
-            class: "primary small",
-            type: "button",
-            disabled: switching,
-            onclick: (e) => { e.stopPropagation(); this.switchTo(ctx, row); },
-          }, switching ? t("切替中…") : t("使う"))
-          : h("button", {
-            class: "small",
-            type: "button",
-            disabled: pulling,
-            onclick: (e) => { e.stopPropagation(); this.pull(ctx, row); },
-          }, pulling ? t("Pull 中…") : t("Pull"));
+      const status = statusBadgeFor(row, { serving, pulling });
+      let action = null;
+      if (serving) {
+        action = badge("Active", "ok");
+      } else if (row.kind === "official" && !row.downloaded) {
+        action = h("button", {
+          class: "small",
+          type: "button",
+          disabled: pulling,
+          onclick: (e) => { e.stopPropagation(); this.pull(ctx, row); },
+        }, pulling ? t("Pull 中…") : t("Pull"));
+      } else if (row.downloaded) {
+        action = h("button", {
+          class: "primary small",
+          type: "button",
+          disabled: switching,
+          onclick: (e) => { e.stopPropagation(); this.switchTo(ctx, row); },
+        }, switching ? t("切替中…") : t("使う"));
+      }
       return h("tr", { class: "clickable", onclick: () => this.openDrawer(ctx, row) },
         h("td", {},
           h("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap" },
             h("strong", {}, row.name),
-            /qwen3[-.]?0?\.?6b/i.test(row.name) ? badge(t("推奨"), "ok") : null,
-            row.kind === "official" ? badge("Official") : badge(row.description || "Workspace", "info"),
+            row.kind === "official" && /qwen3[-.]?0?\.?6b/i.test(row.name) ? badge(t("推奨"), "ok") : null,
+            modelKindBadge(row),
           ),
-          row.description ? h("div", { class: "note" }, row.description) : null,
+          row.kind === "official" && row.description ? h("div", { class: "note" }, row.description) : null,
         ),
         h("td", {}, h("code", {}, row.backbone ?? "-")),
-        h("td", {}, status),
-        h("td", { onclick: (e) => e.stopPropagation() }, action),
+        h("td", {}, h("div", { class: "row", style: "align-items:center;gap:8px" }, status, action)),
+        h("td", {}, h("code", {}, modelHeadline(row) || "-")),
       );
     });
 
     const panelNode = panel(
       t("すべてのモデル（公式プリセット・ローカルモデル）"),
       t("重複なし・1 つのリストで取得から切り替えまで完結します。行をクリックすると右側に詳細が開きます。"),
-      h("div", { class: "row", style: "margin-bottom:12px" },
-        h("button", { type: "button", onclick: () => this.openImport(ctx) }, `+ ${t("Colab 等からモデルを取り込む")}`),
-      ),
+      toolbar,
       h("div", { class: "chips" },
         [["all", t("すべて")], ["official", t("公式プリセット")], ["workspace", t("ローカル / 取込")]].map(([k, label]) =>
           h("button", {
@@ -919,14 +1150,14 @@ export const ModelsView = {
             onclick: () => { this.filter = k; this.render(ctx); },
           }, label)),
       ),
-      banner,
+      ...banners,
       tableRows.length
         ? h("table", {},
           h("thead", {}, h("tr", {},
             h("th", {}, t("モデル")),
             h("th", {}, "backbone"),
-            h("th", {}, t("状態")),
-            h("th", {}, t("操作")),
+            h("th", {}, `${t("状態")} / ${t("操作")}`),
+            h("th", {}, t("評価指標")),
           )),
           h("tbody", {}, tableRows))
         : h("p", { class: "empty" }, t("モデルがありません")),
@@ -936,23 +1167,51 @@ export const ModelsView = {
 
   async switchTo(ctx, row) {
     if (this.busySwitch) return false;
+    const label = row.id;
+    const ok = await confirmDialog(
+      t("推論モデルを「{label}」に切り替えますか？\n切替中のリクエストはヒューリスティックで応答し、全セッションはリセットされます。", { label }),
+      { okLabel: t("切り替える") },
+    );
+    if (!ok || !this.root) return false;
     this.busySwitch = true;
+    this.switchTarget = row.id;
+    this.switchStarted = new Date().toISOString();
     this.render(ctx);
-    let ok = false;
+    let res = false;
     try {
-      ok = await ctx.switchServing(row.id);
+      res = await ctx.switchServing(row.id, { confirm: false, backend: this.backend });
     } finally {
       this.busySwitch = false;
+      this.switchTarget = null;
+      this.switchStarted = null;
       this.render(ctx);
     }
-    return ok;
+    return res;
+  },
+
+  async release(ctx) {
+    if (this.busySwitch) return;
+    const ok = await confirmDialog(
+      t("推論モデルを heuristic に戻しますか？\n読み込み済みのモデルを解放し、全セッションはリセットされます。"),
+      { okLabel: t("heuristic に戻す") },
+    );
+    if (!ok || !this.root) return;
+    this.busySwitch = true;
+    this.switchTarget = "heuristic";
+    this.switchStarted = new Date().toISOString();
+    this.render(ctx);
+    try {
+      await ctx.switchServing(null, { confirm: false, backend: this.backend });
+    } finally {
+      this.busySwitch = false;
+      this.switchTarget = null;
+      this.switchStarted = null;
+      this.render(ctx);
+    }
   },
 
   async pull(ctx, row) {
-    if (!row.presetName) {
-      toast(t("モデルの Pull を開始しました"));
-      return;
-    }
+    if (row.kind !== "official" || !row.presetName) return;
     if (this.busyPulling.has(row.id)) return;
     this.busyPulling.add(row.id);
     this.render(ctx);
@@ -961,36 +1220,49 @@ export const ModelsView = {
       if (job) await ctx.refresh();
     } finally {
       this.busyPulling.delete(row.id);
-      this.render(ctx);
+      if (this.root) this.render(ctx);
     }
   },
 
   async openDrawer(ctx, row) {
+    this.openDrawerId = row.id;
+    this.openRow = row;
+    this.drawerLoading = true;
     let model = row.model;
-    if (row.downloaded) {
+    if (row.kind !== "official" || row.downloaded) {
       try { model = await api("GET", modelPath(row.id)); } catch (_) { model = row.model; }
     }
+    if (!this.root || this.openDrawerId !== row.id) {
+      this.drawerLoading = false;
+      return;
+    }
     const serving = ctx.store.serving?.model_id === row.id;
-    const switching = Boolean(ctx.store.serving?.switching);
+    const switching = Boolean(ctx.store.serving?.switching) || this.busySwitch;
     const busy = ctx.activeJobs().some((j) => j.target?.model === row.id);
+    const pulling = Boolean(pullJobFor(ctx, row)) || this.busyPulling.has(row.id);
+    this.drawerBusy = busy;
     const meta = model?.head_meta || {};
     const heads = meta.heads || {};
     const body = [];
 
-    if (row.description) body.push(h("p", { class: "note", style: "margin:0" }, row.description));
+    if (row.kind === "official" && row.description) {
+      body.push(h("p", { class: "note", style: "margin:0" }, row.description));
+    }
 
     body.push(h("dl", { class: "kv" },
       h("dt", {}, t("モデル ID")), h("dd", {}, h("code", {}, row.id)),
       h("dt", {}, "Backbone"), h("dd", {}, row.backbone ?? "-"),
+      h("dt", {}, t("状態")), h("dd", {}, statusBadgeFor(row, { serving, pulling })),
       h("dt", {}, t("ヘッド")), h("dd", {}, (model?.heads || []).join(", ") || "-"),
-      h("dt", {}, t("取得元")), h("dd", {}, model?.manifest?.source ?? (row.kind === "official" ? "official preset" : "-")),
+      h("dt", {}, t("取得元")), h("dd", {}, model?.manifest?.source ?? row.origin ?? (row.kind === "official" ? "official preset" : "-")),
       h("dt", {}, t("学習データ")), h("dd", {}, model?.dataset ? `${model.dataset}/${splitLabel(model.split)}` : "-"),
       h("dt", {}, t("較正済")), h("dd", {}, model ? (model.calibrated ? t("済") : t("未")) : "-"),
     ));
 
-    if (!row.downloaded) {
+    if (row.kind === "official" && !row.downloaded) {
       body.push(h("p", { class: "warnbox" }, t("未取得のモデルです。Pull すると詳細な評価指標と学習曲線が表示されます。")));
     } else if (model) {
+      if (model.manifest?.error) body.push(h("p", { class: "warnbox" }, model.manifest.error));
       body.push(h("h3", {}, t("ヘッド（温度・推奨閾値）")));
       const headRows = Object.entries(heads).map(([name, spec]) => h("tr", {},
         h("td", {}, name),
@@ -1015,27 +1287,31 @@ export const ModelsView = {
       if (!model.read_only && model.has_weights && model.has_config && !busy) {
         body.push(this.operations(ctx, model));
       }
+      if (busy) body.push(h("p", { class: "note" }, t("ジョブ実行中のため操作できません。")));
+      else if (model.read_only) body.push(h("p", { class: "note" }, t("同梱プリセット（読み取り専用）です。較正・評価・削除はできません。")));
+      else if (!model.has_weights) body.push(h("p", { class: "note" }, t("学習済みの重みがまだありません。")));
     }
 
     const footer = [];
-    if (row.downloaded) {
-      footer.push(h("button", {
-        class: "primary",
-        type: "button",
-        disabled: serving || switching,
-        onclick: async () => {
-          const ok = await this.switchTo(ctx, row);
-          if (ok) ctx.closeDrawer();
-        },
-      }, serving ? t("推論中") : (switching ? t("切替中…") : t("使う"))));
-    } else {
-      const pulling = Boolean(pullJobFor(ctx, row)) || this.busyPulling.has(row.id);
+    if (serving) {
+      footer.push(badge(t("推論中"), "info"));
+    } else if (row.kind === "official" && !row.downloaded) {
       footer.push(h("button", {
         class: "primary",
         type: "button",
         disabled: pulling,
         onclick: () => this.pull(ctx, row),
       }, pulling ? t("Pull 中…") : t("Pull")));
+    } else if (row.downloaded) {
+      footer.push(h("button", {
+        class: "primary",
+        type: "button",
+        disabled: switching,
+        onclick: async () => {
+          const ok = await this.switchTo(ctx, row);
+          if (ok) ctx.closeDrawer();
+        },
+      }, switching ? t("切替中…") : t("使う")));
     }
     if (row.kind === "workspace" && model && !model.read_only) {
       footer.push(h("button", {
@@ -1047,7 +1323,20 @@ export const ModelsView = {
       }, t("削除")));
     }
 
-    openDrawer({ title: row.name, badges: [serving ? badge(t("推論中"), "info") : badge(row.kind === "official" ? "Official" : "Workspace")], body, footer });
+    openDrawer({
+      title: row.name,
+      badges: [serving ? badge(t("推論中"), "info") : modelKindBadge(row)],
+      body,
+      footer,
+      onClose: () => {
+        if (this.openDrawerId === row.id) {
+          this.openDrawerId = null;
+          this.openRow = null;
+          this.drawerBusy = false;
+        }
+      },
+    });
+    this.drawerLoading = false;
   },
 
   assignConfig(ctx, model) {
@@ -1056,19 +1345,25 @@ export const ModelsView = {
     const sel = h("select", {}, [...match, ...train.filter((p) => !match.includes(p))].map((p, i) =>
       h("option", { value: p.name, selected: i === 0 && match.length > 0 },
         `${p.name}  (${p.backbone_id ?? "?"})${match.includes(p) ? t(" ✓ backbone 一致") : ""}`)));
+    const btn = h("button", { class: "primary", type: "button" }, t("割り当てる"));
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const info = await ctx.guard(() => api("POST", `${modelPath(model.id)}/config`, { preset: sel.value }), t("学習テンプレートを割り当てました"));
+        if (info) {
+          this.pendingDrawerRefresh = true;
+          await ctx.refresh();
+        }
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    });
     return h("div", {},
       h("h3", {}, t("学習テンプレート（YAML）")),
       h("p", { class: "note" }, t("このモデルは推論に使えます。ローカルで較正・評価・ベンチを行うには、学習時と同じ学習テンプレート（YAML）を割り当ててください。backbone・次元が一致しない場合はエラーになります。")),
       h("div", { class: "row" },
         h("label", { class: "field" }, t("学習テンプレート（YAML）"), sel),
-        h("button", {
-          class: "primary",
-          type: "button",
-          onclick: async () => {
-            const info = await ctx.guard(() => api("POST", `${modelPath(model.id)}/config`, { preset: sel.value }), t("学習テンプレートを割り当てました"));
-            if (info) { await ctx.refresh(); ctx.closeDrawer(); }
-          },
-        }, t("割り当てる"))),
+        btn),
     );
   },
 
@@ -1084,12 +1379,24 @@ export const ModelsView = {
     fillSplits();
     const evalSplit = h("select", {}, h("option", {}, "val"), h("option", {}, "test"));
     const budget = h("input", { type: "number", min: 1, value: 500 });
-    const run = async (action) => {
-      const body = action === "bench"
-        ? { num_runs: 20, num_spans: 16 }
-        : { dataset: dsSel.value, split: splitSel.value, eval_split: evalSplit.value, budget: Number(budget.value) };
-      const job = await ctx.guard(() => api("POST", `${modelPath(model.id)}/${action}`, body), t("{action} ジョブを開始しました", { action }));
-      if (job) await ctx.refresh();
+    const makeButton = (action, label) => {
+      const btn = h("button", { type: "button" }, label);
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const body = action === "bench"
+            ? { num_runs: 20, num_spans: 16 }
+            : { dataset: dsSel.value, split: splitSel.value, eval_split: evalSplit.value, budget: Number(budget.value) };
+          const job = await ctx.guard(() => api("POST", `${modelPath(model.id)}/${action}`, body), t("{action} ジョブを開始しました", { action }));
+          if (job) {
+            this.pendingDrawerRefresh = true;
+            await ctx.refresh();
+          }
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+      return btn;
     };
     return h("div", {},
       h("h3", {}, t("操作")),
@@ -1098,16 +1405,18 @@ export const ModelsView = {
         h("label", { class: "field" }, "split", splitSel),
         h("label", { class: "field" }, t("評価 split"), evalSplit),
         h("label", { class: "field" }, t("トークン予算"), budget),
-        h("button", { type: "button", onclick: () => run("calibrate") }, t("較正")),
-        h("button", { type: "button", onclick: () => run("eval") }, t("評価")),
-        h("button", { type: "button", onclick: () => run("bench") }, t("ベンチ")),
+        makeButton("calibrate", t("較正")),
+        makeButton("eval", t("評価")),
+        makeButton("bench", t("ベンチ")),
       ),
     );
   },
 
   async remove(ctx, id) {
     if (!(await confirmDialog(t("モデル「{id}」を削除しますか？", { id }), { okLabel: t("削除"), danger: true }))) return;
+    if (!this.root) return;
     const ok = await ctx.guard(() => api("DELETE", modelPath(id)), t("削除しました"));
+    if (!this.root) return;
     if (ok) { ctx.closeDrawer(); await ctx.refresh(); }
   },
 
@@ -1154,7 +1463,14 @@ export const ModelsView = {
 
     const runImport = async () => {
       const modelName = name.value.trim();
-      if (!modelName) return false;
+      if (!modelName) {
+        replace(status, h("p", { class: "warnbox" }, t("モデル名を入力してください")));
+        return false;
+      }
+      if (!files["model.safetensors"].files[0] || !files["model.head_meta.json"].files[0]) {
+        replace(status, h("p", { class: "warnbox" }, t("model.safetensors と model.head_meta.json を選択してください")));
+        return false;
+      }
       const enc = encodeURIComponent(modelName);
       replace(status, t("アップロード中…"));
       try {

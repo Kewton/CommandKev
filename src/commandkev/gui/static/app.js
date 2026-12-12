@@ -32,6 +32,7 @@ const store = {
 let current = null;
 let routeName = "home";
 let refreshing = false;
+let refreshQueued = false;
 let metricsBusy = false;
 
 function activeJobs() {
@@ -77,7 +78,7 @@ const ctx = {
   switchServing: (modelId, opts) => switchServing(modelId, opts),
 };
 
-async function switchServing(modelId, { confirm = true } = {}) {
+async function switchServing(modelId, { confirm = true, backend = "auto" } = {}) {
   const label = modelId ?? "heuristic";
   if (confirm) {
     const ok = await confirmDialog(
@@ -87,7 +88,7 @@ async function switchServing(modelId, { confirm = true } = {}) {
     if (!ok) return false;
   }
   const res = await guarded(
-    () => api("POST", "/serving", { model_id: modelId, backend: "auto" }),
+    () => api("POST", "/serving", { model_id: modelId, backend }),
     t("「{label}」への切り替えを開始しました", { label }),
   );
   if (res) await refresh();
@@ -161,8 +162,9 @@ function renderTopbar() {
   const base = serving?.base_url ?? location.origin;
   const right = document.getElementById("topbar-right");
   if (!right) return;
+  const mode = serving?.mode ?? "-";
   replace(right,
-    badge(t("mode: {mode}", { mode: serving?.mode ?? "heuristic" }), serving?.mode === "shadow" ? "warn" : "ok"),
+    badge(t("mode: {mode}", { mode }), mode === "shadow" ? "warn" : mode === "-" ? "" : "ok"),
     h("button", {
       class: "small",
       type: "button",
@@ -199,7 +201,10 @@ function renderChrome() {
 }
 
 async function refresh() {
-  if (refreshing) return;
+  if (refreshing) {
+    refreshQueued = true;
+    return;
+  }
   refreshing = true;
   try {
     await loadAll();
@@ -210,12 +215,17 @@ async function refresh() {
     toast(t("更新に失敗しました: {msg}", { msg: e.message }), "err");
   } finally {
     refreshing = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      refresh();
+    }
   }
 }
 
 async function route() {
   const { name, params } = parseHash();
   routeName = name;
+  if (current?.unmount) current.unmount();
   current = VIEWS[name];
   closeDrawer();
   closeModal();

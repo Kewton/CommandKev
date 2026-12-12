@@ -15,16 +15,10 @@ const EN = {
   "データ": "Datasets",
   "学習": "Train",
   "ジョブ": "Jobs",
-  "推論": "Inference",
   "稼働中": "Running",
   "待機中 (heuristic)": "Standby (heuristic)",
-  "切替中": "Switching",
   "切替中…": "Switching…",
-  "実行中ジョブ {n}": "Running jobs: {n}",
   "更新に失敗しました: {msg}": "Refresh failed: {msg}",
-  "ワークスペース: {name}": "workspace: {name}",
-  "推論: {model}": "Serving: {model}",
-  "バージョン": "Version",
   "API ベース URL をコピー": "Copy API base URL",
   "クリックしてモデルを有効化 →": "Click to enable a model →",
   "現在の稼働状態・トークン削減メトリクス・最短セットアップ導線":
@@ -68,7 +62,6 @@ const EN = {
   "終了": "Finished",
   "対象": "Target",
   "操作": "Actions",
-  "詳細": "Details",
   "スパン": "Span",
   "スコア": "Score",
   "トークン": "Tokens",
@@ -82,11 +75,10 @@ const EN = {
 
   // Home
   "モデル未選択（ヒューリスティックで応答中）": "No neural model loaded (answering with heuristic)",
-  "公式モデル qwen3-0.6b を有効にすると、約 42ms でツール出力を最大 ~80% 圧縮し、Guard v2 の Soft Nudge が高精度に動作します。":
-    "Enable the official qwen3-0.6b preset for ~42ms context compression (up to ~80% reduction) and accurate Guard v2 Soft Nudges.",
+  "公式モデル qwen3-0.6b を有効にすると、Apple Silicon（MLX）での実測で約 42ms のレイテンシでツール出力を圧縮し、Guard v2 の Soft Nudge が高精度に動作します。":
+    "Enable the official qwen3-0.6b preset to compress tool outputs at about 42 ms (measured on Apple Silicon with MLX) and get accurate Guard v2 Soft Nudges.",
   "qwen3-0.6b を有効化 (推奨)": "Enable qwen3-0.6b (Recommended)",
   "公式モデルを有効化": "Enable official model",
-  "モデルを取得して切り替えています…": "Downloading and switching the model…",
   "モデル一覧を見る": "Browse models",
   "今すぐ試す": "Try Playground",
   "接続方法を見る": "Integration guide",
@@ -95,9 +87,10 @@ const EN = {
   "推論レイテンシ": "Inference latency",
   "総リクエスト / Fail-Open": "Total requests / Fail-Open",
   "Guard v2 Soft Nudge": "Guard v2 Soft Nudges",
-  "モデル有効化後に計測開始": "Measurement starts once a model is enabled",
-  "{saved}k トークン節約（{in}k → {out}k）": "{saved}k tokens saved ({in}k → {out}k)",
-  "Heuristic（ルールベース）": "Heuristic (rule based)",
+  "{saved} トークン節約（{in} → {out}）": "{saved} tokens saved ({in} → {out})",
+  "Heuristic（ルールベース） · p50 / p95 {p95} ms": "Heuristic (rule based) · p50 / p95 {p95} ms",
+  "現在は heuristic（ルールベース）で応答しており、以下はその実測値です。":
+    "Currently answering with the heuristic (rule-based) backend; the values below are measured.",
   "p50 / p95 {p95} ms": "p50 / p95 {p95} ms",
   "Fallback {n} ({pct}%)": "Fallback {n} ({pct}%)",
   "再発 {n} · 停滞 {m}": "repeat {n} · stagnation {m}",
@@ -110,12 +103,10 @@ const EN = {
   "大規模 pytest ログがどれだけ圧縮され、重要エラーだけ残るかを Before / After で確認できます。":
     "See how noisy pytest logs compress Before / After while preserving critical tracebacks.",
   "3. エージェントへ接続": "3. Connect your agent",
-  "Claude Code なら 1 コマンド、独自エージェントなら Python クライアント数行で接続できます。":
-    "One command for Claude Code, or a few lines with Python KevClient for custom agents.",
+  "Claude Code なら 2 コマンド、独自エージェントなら Python クライアント数行で接続できます。":
+    "Two commands for Claude Code, or a few lines with Python KevClient for custom agents.",
   "完了": "Done",
   "推論中: {name}": "Serving: {name}",
-  "アクティブセッション": "Sessions",
-  "リアルタイムに観測中のエージェントセッション": "Agent sessions tracked by CommandKev",
   "{n} 件アクティブ": "{n} active",
   "セッションがありません（エージェントが接続するか「試す」を実行すると表示されます）":
     "No sessions yet (connect an agent or run the Playground).",
@@ -150,14 +141,11 @@ const EN = {
   "元のツール出力 (Before)": "Original tool output (Before)",
   "LLM に渡される出力 (After)": "Output sent to LLM (After)",
   "{n} トークン": "{n} tokens",
-  "推定 {n} トークン": "~{n} tokens",
   "スパンごとのスコア詳細を見る": "Inspect per-span scores",
   "{sel}/{total} スパン選択": "{sel}/{total} spans selected",
   "curl コマンドを見る": "Show curl command",
   "Guard v2 Soft Nudge（APC-safe 1 行追記）": "Guard v2 Soft Nudge (APC-safe 1-line suffix)",
   "advisory: {trigger} · 連続 {n} · 類似度 {sim}": "advisory: {trigger} · consecutive {n} · similarity {sim}",
-  "Nudge は active モードでのみ返ります（現在: {mode}）":
-    "Nudges are returned only in active mode (current: {mode})",
   "出力の圧縮に失敗しました: {msg}": "Compression failed: {msg}",
   "token_budget は 1 以上にしてください": "token_budget must be 1 or greater",
   "入力が空です。シナリオを選ぶか、ツール出力を貼り付けてください。":
@@ -190,7 +178,6 @@ const EN = {
   "セッションイベント": "Session events",
   "セッションを削除しました": "Session deleted",
   "セッションを削除しますか？": "Delete this session?",
-  "実行すると curl 例を表示します": "Run to show a curl example",
   "mode: {mode}": "mode: {mode}",
   "backend: {backend}": "backend: {backend}",
   "Fail-Open: {reason}": "Fail-Open: {reason}",
@@ -199,13 +186,11 @@ const EN = {
   "イベントを送信しました": "Event sent",
   "イベント送信に失敗しました: {msg}": "Failed to send the event: {msg}",
   "guard の実行に失敗しました: {msg}": "Guard failed: {msg}",
-  "このセッションをリセットしてよろしいですか？": "Reset this session?",
 
   // Integrate
   "稼働中エンドポイント": "Running server endpoint",
   "コピーしてそのまま実行できます（現在のポート設定を自動反映済み）":
     "Ready to copy & run (automatically reflects this server's URL)",
-  "接続スニペット": "Connection snippets",
   "Claude Code（最短 2 コマンド）": "Claude Code (two commands)",
   "Python クライアント (KevClient)": "Python client (KevClient)",
   "HTTP / curl": "HTTP / curl",
@@ -229,7 +214,6 @@ const EN = {
   "重複なし・1 つのリストで取得から切り替えまで完結します。行をクリックすると右側に詳細が開きます。":
     "Official presets and custom models in one list. Click a row to open details on the right.",
   "Colab 等からモデルを取り込む": "Import weights (Colab etc.)",
-  "モデルを取り込む": "Import a model",
   "すべて": "All",
   "公式プリセット": "Official presets",
   "ローカル / 取込": "Local / Imported",
@@ -237,30 +221,21 @@ const EN = {
   "取得済み": "Ready",
   "未取得": "Not downloaded",
   "Pull": "Pull",
-  "Pull 中": "Pulling",
   "Pull 中…": "Pulling…",
   "使う": "Use",
   "推奨": "Recommended",
-  "モデルの Pull を開始しました": "Started pulling the model",
   "「{name}」の Pull を開始しました": "Started pulling \"{name}\"",
   "「{label}」への切り替えを開始しました": "Started switching to \"{label}\"",
-  "既に推論中です": "Already serving",
-  "モデル切替中です。完了までお待ちください。": "A model switch is in progress. Please wait.",
-  "Pull 中です。完了までお待ちください。": "A pull is in progress. Please wait.",
   "切替中: {target}（{d}）": "Switching to {target} ({d})",
   "Pull 中: {name}（{d}）": "Pulling {name} ({d})",
   "ジョブログを見る": "View job log",
   "モデルがありません": "No models",
-  "モデルの詳細": "Model details",
   "モデル ID": "Model ID",
-  "サイズ": "Size",
   "ヘッド": "Heads",
   "取得元": "Origin",
   "学習データ": "Training data",
   "較正済": "Calibrated",
-  "ジョブ実行中": "job running",
   "推論中のモデルは削除できません": "The serving model cannot be deleted",
-  "プリセットは読み取り専用です": "Presets are read-only",
   "同梱プリセット（読み取り専用）です。較正・評価・削除はできません。":
     "Bundled preset (read-only). It cannot be calibrated, evaluated or deleted.",
   "モデル「{id}」を削除しますか？": "Delete model \"{id}\"?",
@@ -280,7 +255,6 @@ const EN = {
   "評価": "Evaluate",
   "ベンチ": "Bench",
   "ジョブ実行中のため操作できません。": "A job is running for this model.",
-  "読み取り専用モデルです（推論のみ）。": "Read-only model (inference only).",
   "学習済みの重みがまだありません。": "No trained weights yet.",
   "学習設定 (config.yaml)": "Training config (config.yaml)",
   "学習テンプレート（YAML）": "Training template (YAML)",
@@ -290,7 +264,6 @@ const EN = {
   "割り当てる": "Assign",
   "未取得のモデルです。Pull すると詳細な評価指標と学習曲線が表示されます。":
     "This model is not downloaded yet. Pull it to see evaluation metrics and the loss curve.",
-  "カタログ情報": "Catalog information",
   "モデルの取り込み": "Import a model",
   "Google Colab 等で学習・較正した model.safetensors と model.head_meta.json の組を SHA-256 検証して取り込みます。":
     "Import a calibrated model.safetensors + model.head_meta.json pair trained on Google Colab etc. The pairing is verified via SHA-256.",
@@ -316,9 +289,26 @@ const EN = {
     "Select a calibrated (kev calibrate) model.safetensors + model.head_meta.json pair. The pairing is verified via SHA-256 (mixing in best.safetensors is rejected). Assigning a training template enables local calibrate / eval / bench.",
   "{action} ジョブを開始しました": "Started {action} job",
   "モデルを取得しています…": "Downloading the model…",
+  "モデルを切り替えています…": "Switching the model…",
   "推論モデルを「{label}」に切り替えますか？\n切替中のリクエストはヒューリスティックで応答し、全セッションはリセットされます。":
     "Switch the serving model to \"{label}\"?\nRequests during the switch are answered by the heuristic fallback, and all sessions are reset.",
   "切り替える": "Switch",
+  "推論バックエンド": "Inference backend",
+  "heuristic に戻す": "Return to heuristic",
+  "推論モデルを heuristic に戻しますか？\n読み込み済みのモデルを解放し、全セッションはリセットされます。":
+    "Return the serving model to heuristic?\nThe loaded model is released and all sessions are reset.",
+  "「{target}」に切り替え中です（{d}）。この間の推論はヒューリスティックで応答します。":
+    "Switching to \"{target}\" ({d}). Requests are answered by the heuristic fallback meanwhile.",
+  "切り替えに失敗しました（{target}）: {error}": "Switch failed ({target}): {error}",
+  "学習系ジョブが実行中です。同一マシンでの推論は GPU を奪い合うため遅くなる可能性があります。":
+    "A training-type job is running. Inference on the same machine competes for the GPU and may be slower.",
+  "取込: {origin}": "imported: {origin}",
+  "詳細オプション": "Advanced options",
+  "セッション更新": "Update session",
+  "session_id を入力してください": "Enter a session_id",
+  "モデル名を入力してください": "Enter a model name",
+  "model.safetensors と model.head_meta.json を選択してください":
+    "Select model.safetensors and model.head_meta.json",
 
   // Data (Lab)
   "データセット一覧": "Datasets",
@@ -326,7 +316,6 @@ const EN = {
     "Datasets used to train and evaluate custom models (not needed if you only use official presets)",
   "データセットを作成": "Create dataset",
   "データセット名": "Dataset name",
-  "作成方法": "Creation method",
   "タスク数": "Number of tasks",
   "検証比率": "Validation ratio",
   "分割キー": "Split key",
@@ -361,13 +350,10 @@ const EN = {
 
   // Train (Lab)
   "学習ジョブを作成": "New training job",
-  "カスタムモデルを学習": "Train a custom model",
   "基本項目を選ぶだけで 学習 → 較正 → 評価 を一括実行します。":
     "Pick the basics and run train → calibrate → evaluate as one job.",
   "モデル名（出力先）": "Model name (output)",
   "詳細設定（ハイパラ上書き）": "Advanced overrides (hyperparameters)",
-  "上書き（空欄はテンプレート値）": "Overrides (empty = template value)",
-  "学習後の処理": "After training",
   "学習を開始": "Start training",
   "学習ジョブを開始しました": "Started training job",
   "学習テンプレートの YAML 内容を確認": "Inspect the template YAML",
@@ -382,7 +368,6 @@ const EN = {
   "ログを見る": "View log",
   "モデルを開く": "Open model",
   "評価結果": "Evaluation",
-  "プリセット": "Template",
   "テンプレート": "Template",
   "(テンプレート)": "(template)",
 
@@ -393,11 +378,9 @@ const EN = {
   "ジョブ: {title}": "Job: {title}",
   "ジョブ ID": "Job ID",
   "ステップ": "Steps",
-  "実行コマンド": "Executed command",
   "ログ（末尾）": "Log (tail)",
   "ログをコピー": "Copy log",
   "このジョブをキャンセルしますか？": "Cancel this job?",
-  "キャンセル": "Cancel",
   "キャンセルを要求しました": "Cancellation requested",
 };
 

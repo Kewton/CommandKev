@@ -65,7 +65,13 @@ function overlayKeydown(e) {
   }
 }
 
+let activeConfirm = null;
+
 export function closeTopOverlay() {
+  if (activeConfirm) {
+    activeConfirm(false);
+    return;
+  }
   const modal = document.getElementById("modal-root");
   if (modal && modal.firstChild) {
     replace(modal);
@@ -74,12 +80,17 @@ export function closeTopOverlay() {
   closeDrawer();
 }
 
+let activeDrawerClose = null;
+
 export function closeDrawer() {
+  const cb = activeDrawerClose;
+  activeDrawerClose = null;
   const root = document.getElementById("drawer-root");
   if (root) replace(root);
+  if (cb) cb();
 }
 
-export function openDrawer({ title, badges = [], body = [], footer = [] }) {
+export function openDrawer({ title, badges = [], body = [], footer = [], onClose = null }) {
   const root = document.getElementById("drawer-root");
   if (!root) return;
   const close = () => closeDrawer();
@@ -96,9 +107,14 @@ export function openDrawer({ title, badges = [], body = [], footer = [] }) {
     footer.length ? h("div", { class: "drawer-foot" }, ...footer) : null,
   ));
   replace(root, backdrop);
+  activeDrawerClose = onClose;
 }
 
 export function closeModal() {
+  if (activeConfirm) {
+    activeConfirm(false);
+    return;
+  }
   const root = document.getElementById("modal-root");
   if (root) replace(root);
 }
@@ -110,16 +126,24 @@ export function openModal({ title, body = [], actions = [], wide = false }) {
   const buttons = actions.length
     ? actions
     : [{ label: t("閉じる") }];
-  const actionButtons = buttons.map((a) => h("button", {
-    type: "button",
-    class: a.danger ? "danger" : a.primary ? "primary" : "",
-    disabled: a.disabled,
-    onclick: async () => {
+  const actionButtons = buttons.map((a) => {
+    const btn = h("button", {
+      type: "button",
+      class: a.danger ? "danger" : a.primary ? "primary" : "",
+      disabled: a.disabled,
+    }, a.label);
+    btn.addEventListener("click", async () => {
       if (!a.run) { close(); return; }
-      const keep = await a.run();
-      if (keep !== false) close();
-    },
-  }, a.label));
+      btn.disabled = true;
+      try {
+        const keep = await a.run();
+        if (keep !== false) close();
+      } finally {
+        if (btn.isConnected) btn.disabled = Boolean(a.disabled);
+      }
+    });
+    return btn;
+  });
   const backdrop = h("div", {
     class: "modal-backdrop",
     onclick: (e) => { if (e.target === backdrop) close(); },
@@ -137,9 +161,14 @@ export function openModal({ title, body = [], actions = [], wide = false }) {
 // inconsistent across browsers). Resolves to true when confirmed.
 export function confirmDialog(message, { okLabel, danger = false } = {}) {
   return new Promise((resolve) => {
+    if (activeConfirm) activeConfirm(false);
     const root = document.getElementById("modal-root") ?? document.body;
     const prev = document.activeElement;
+    let settled = false;
     const close = (result) => {
+      if (settled) return;
+      settled = true;
+      if (activeConfirm === close) activeConfirm = null;
       document.removeEventListener("keydown", onKey, true);
       backdrop.remove();
       if (prev && prev.focus) prev.focus();
@@ -156,6 +185,7 @@ export function confirmDialog(message, { okLabel, danger = false } = {}) {
         ok));
     const backdrop = h("div", { class: "modal-backdrop", onclick: (e) => { if (e.target === backdrop) close(false); } }, dialog);
     root.append(backdrop);
+    activeConfirm = close;
     document.addEventListener("keydown", onKey, true);
     ok.focus();
   });
