@@ -148,6 +148,8 @@ def notebook_ns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setenv("KEV_WORK_ROOT", str(tmp_path / "workspace"))
     monkeypatch.setenv("KEV_DRIVE_ROOT", str(tmp_path / "workspace"))
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf_home"))
+    monkeypatch.setenv("COMMANDKEV_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("COMMANDKEV_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.delenv("KEV_PART1_BASE_URL", raising=False)
     monkeypatch.delenv("KEV_PART3_BASE_URL", raising=False)
     return {"__name__": "colab_quickstart_smoke"}
@@ -473,7 +475,10 @@ def test_part1_refuses_to_start_when_down_is_not_stopped(
     assert [call[0] for call in calls] == ["down"]
     output = capsys.readouterr().out
     assert "did not confirm a stop" in output
-    assert "Another server may be using port 8081" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "Another server may be using port 8081" in message
+    assert "restart the runtime" in message
+    assert "--force" not in message
 
 
 def test_part3_stops_the_part1_server_before_switching_models(
@@ -512,6 +517,42 @@ def test_part3_stops_the_part1_server_before_switching_models(
     )
     assert notebook_ns["SERVER_STATE"]["kind"] == "weights"
     assert notebook_ns["SERVER_STATE"]["target"] == f"weights:{weights}|{config}"
+
+
+def test_part3_reuses_the_trained_server_when_run_twice(
+    notebook: dict[str, Any],
+    notebook_ns: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _prepare(notebook, notebook_ns)
+    monkeypatch.delenv("KEV_PART3_BASE_URL", raising=False)
+    calls: list[tuple[str, ...]] = []
+    prepared: list[dict[str, Any]] = []
+    notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
+    notebook_ns["_server_is_alive"] = lambda url: bool(notebook_ns["SERVER_STATE"].get("kind"))
+    _patch_fast_scoring(notebook_ns, prepared)
+
+    weights = tmp_path / "model.safetensors"
+    weights.write_bytes(b"weights")
+    config = tmp_path / "serve_config.yaml"
+    config.write_text("backend: auto\nmode: active\n", encoding="utf-8")
+    notebook_ns["WEIGHTS"] = weights
+    notebook_ns["PART2_SERVE_CONFIG"] = config
+
+    _exec_cell(notebook_ns, notebook, "part3_server")
+    _exec_cell(notebook_ns, notebook, "part3")
+    _exec_cell(notebook_ns, notebook, "part3")
+
+    names = [call[0] for call in calls]
+    assert names.count("up") == 1
+    assert names.count("down") == 1
+    assert notebook_ns["SERVER_STATE"]["kind"] == "weights"
+    assert len(prepared) == 2
+    output = capsys.readouterr().out
+    assert "Reusing the running server" in output
+    assert "The server stays running" in output
 
 
 def test_part2_then_part3_and_part4_run_end_to_end(
@@ -572,22 +613,33 @@ def test_part2_then_part3_and_part4_run_end_to_end(
     head_meta = json.loads((run_dir / "model.head_meta.json").read_text(encoding="utf-8"))
     assert head_meta["weights_sha256"] == weights_sha256
 
-    # Part 1 was skipped on purpose: Part 3 must still run and say there is no Part 1 result.
-    with live_server(ServeConfig(backend="heuristic", mode="active")) as url:
-        monkeypatch.setenv("KEV_PART3_BASE_URL", url)
+    # Part 1 runs first so Part 3 has a result to compare with; Part 3 then uses the
+    # trained weights served from serving_cfg (a real server built from the weights).
+    with live_server(ServeConfig(backend="heuristic", mode="active")) as part1_url:
+        monkeypatch.setenv("KEV_PART1_BASE_URL", part1_url)
+        _exec_cell(notebook_ns, notebook, "part1")
+    assert notebook_ns["PART1_RESULTS"]["pytest"]["backend_used"] == "heuristic"
+
+    with live_server(serving_cfg, backend=serving_backend) as part3_url:
+        monkeypatch.setenv("KEV_PART3_BASE_URL", part3_url)
         _exec_cell(notebook_ns, notebook, "part3_server")
         _exec_cell(notebook_ns, notebook, "part3")
         _exec_cell(notebook_ns, notebook, "part3")  # running the same cell twice is safe
 
     result = notebook_ns["PART3_RESULTS"]["pytest"]
-    assert result["backend_used"] == "heuristic"
+    assert result["backend_used"] == "torch"
     assert result["fallback_used"] is False
     assert result["token_budget"] == notebook_ns["get_sample"]("pytest")["token_budget"]
     assert SAMPLE_MARKERS["pytest"] in result["selected_text"]
     output = capsys.readouterr().out
-    assert "Part 1 has no result for 'pytest'" in output
+    assert "Comparison for 'pytest'" in output
+    assert "token_budget" in output
+    assert "reduction" in output
+    assert "fallback_used" in output
     assert "not a quality comparison" in output
-    assert "Stopping the server" in output
+    assert "The server stays running" in output
+    assert 'stop_server(reason="finishing", force=True)' in output
+    assert "Stopping the server" not in output
 
     _exec_cell(notebook_ns, notebook, "part4")
     assert notebook_ns["PART4_DRIVE_COPY_SKIPPED"] is False
@@ -673,6 +725,36 @@ def test_part2_stops_the_server_before_training(
     assert "down" in names and "train" in names
     assert names.index("down") < names.index("train")
     assert notebook_ns["SERVER_STATE"].get("kind") is None
+
+
+def test_part2_warns_when_stop_server_reports_no_status(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    notebook_ns.update(
+        {
+            "DATA_MODE": "synthetic",
+            "CONFIG_PRESET": "train_default.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 2,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": False,
+        }
+    )
+    _exec_cell(notebook_ns, notebook, "part2_data")
+
+    def fake_run_kev(*args: Any, check: bool = True) -> Any:
+        if args[0] == "train":
+            raise RuntimeError("stop before training")
+        return notebook_ns["CommandResult"](returncode=0, stdout="")
+
+    notebook_ns["run_kev"] = fake_run_kev
+    notebook_ns["stop_server"] = lambda *args, **kwargs: None
+    with pytest.raises(RuntimeError, match="stop before training"):
+        _exec_cell(notebook_ns, notebook, "part2")
+
+    output = capsys.readouterr().out
+    assert "may still be holding GPU memory" in output
 
 
 def test_part2_creates_a_new_run_and_reuses_unchanged_data(
@@ -804,6 +886,49 @@ def test_part3_uses_the_previous_run_after_a_failed_new_run(
     assert Path(notebook_ns["PART4_ZIP_PATH"]).name == f"{old_run.name}.zip"
 
 
+def test_part3_does_not_report_a_published_run_as_previous_after_eval_failure(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    notebook_ns.update(
+        {
+            "DATA_MODE": "synthetic",
+            "CONFIG_PRESET": "train_default.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 2,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": False,
+        }
+    )
+    _exec_cell(notebook_ns, notebook, "part2_data")
+    _exec_cell(notebook_ns, notebook, "part2")
+    old_run = Path(notebook_ns["PART2_RUN_DIR"])
+
+    def failing_run_kev(*args: Any, check: bool = True) -> Any:
+        if args[0] == "eval":
+            raise RuntimeError("eval failed")
+        if args[0] == "down":
+            return notebook_ns["CommandResult"](returncode=0, stdout='{"status": "stopped"}')
+        return notebook_ns["CommandResult"](returncode=0, stdout="")
+
+    notebook_ns["run_kev"] = failing_run_kev
+    notebook_ns["CONFIG_PRESET"] = "preset_qwen3_0.6b.yaml"
+    with pytest.raises(RuntimeError, match="eval failed"):
+        _exec_cell(notebook_ns, notebook, "part2")
+
+    new_run = Path(notebook_ns["PART2_RUN_DIR"])
+    assert new_run != old_run
+    assert notebook_ns["PART2_LAST_RUN_FAILED"] is False
+    assert notebook_ns["CONFIG_PATH"].name == "preset_qwen3_0.6b.yaml"
+
+    prepared: list[dict[str, Any]] = []
+    _patch_fast_scoring(notebook_ns, prepared)
+    notebook_ns["ensure_part3_server"] = lambda: "http://127.0.0.1:8081"
+    _exec_cell(notebook_ns, notebook, "part3")
+    output = capsys.readouterr().out
+    assert "previous successful run" not in output
+
+
 def test_prepare_with_log_retries_until_the_model_answers(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -885,11 +1010,50 @@ def test_prepare_with_log_accepts_a_heuristic_server_after_one_call(
     assert FakeClient.instances[0].calls == 1
 
 
+def test_sample_request_uses_the_default_budget_for_zero_or_negative_values(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    default = notebook_ns["get_sample"]("pytest")["token_budget"]
+    assert notebook_ns["sample_request"]("pytest", -5)["token_budget"] == default
+    assert notebook_ns["sample_request"]("pytest", 0)["token_budget"] == default
+    assert notebook_ns["sample_request"]("pytest", 42)["token_budget"] == 42
+
+
+def test_nudge_fallback_guidance_points_to_logs_and_the_runtime(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    _prepare(notebook, notebook_ns)
+
+    class FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def score_spans(self, **request: Any) -> Any:
+            return SimpleNamespace(advisory=None, backend_used="heuristic", fallback_used=True)
+
+        def record_event(self, *args: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(advisory=None, backend_used="heuristic", fallback_used=True)
+
+    monkeypatch.setattr(kev_client, "KevClient", FakeClient)
+    result = notebook_ns["nudge_demo"]("http://127.0.0.1:8081")
+    assert result["fallback_used"] is True
+    output = capsys.readouterr().out
+    assert "WARNING: fallback_used=True" in output
+    assert "Next: check `kev logs`" in output
+    assert "GPU runtime" in output
+
+
 def test_render_comparison_shows_budget_reduction_and_fallback(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
-    part1 = _fake_result(notebook_ns["sample_request"]("pytest"), tokens_in=100, tokens_out=40)
+    part1 = _fake_result(
+        notebook_ns["sample_request"]("pytest"),
+        fallback=True,
+        tokens_in=100,
+        tokens_out=40,
+    )
     part3 = _fake_result(
         notebook_ns["sample_request"]("pytest"),
         backend="torch",
@@ -904,6 +1068,11 @@ def test_render_comparison_shows_budget_reduction_and_fallback(
     assert "reduction" in output
     assert "fallback_used" in output
     assert "token budgets differ" in output
+    fallback_line = next(line for line in output.splitlines() if "fallback_used" in line)
+    assert "True" in fallback_line
+    assert "False" in fallback_line
+    assert " 0" not in fallback_line
+    assert " 1" not in fallback_line
 
 
 def test_side_by_side_html_escapes_script_tags(
