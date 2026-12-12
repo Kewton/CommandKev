@@ -553,6 +553,7 @@ def test_part3_reuses_the_trained_server_when_run_twice(
     output = capsys.readouterr().out
     assert "Reusing the running server" in output
     assert "The server stays running" in output
+    assert "Part 1 has no result for 'pytest'" in output
 
 
 def test_part2_then_part3_and_part4_run_end_to_end(
