@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, tls
 from .config import BackboneConfig, ServeConfig
 from .schemas import AdapterConfig
 
@@ -208,7 +208,10 @@ def _download_verified(
     hasher = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": f"CommandKev-AutoPull/{__version__}"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp.open("wb") as out:
+        with (
+            tls.urlopen(req, timeout=timeout_s) as resp,
+            tmp.open("wb") as out,
+        ):
             for chunk in iter(lambda: resp.read(65536), b""):
                 out.write(chunk)
                 hasher.update(chunk)
@@ -218,9 +221,11 @@ def _download_verified(
                 f"SHA-256 mismatch for {url}: expected {expected_sha256}, got {actual}"
             )
         os.replace(tmp, dest)
-    except Exception:
+    except Exception as exc:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
+        if tls.is_certificate_error(exc):
+            raise tls.CertificateVerifyError(tls.CERTIFICATE_HELP) from exc
         raise
 
 
