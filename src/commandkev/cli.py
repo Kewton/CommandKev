@@ -339,7 +339,7 @@ def _cmd_pull(args: argparse.Namespace) -> dict[str, Any]:
         ensure_preset(
             name,
             cache_dir=args.cache_dir,
-            local_presets_dir=None if args.cache_dir else "artifacts/presets",
+            local_presets_dir=None if args.cache_dir is not None else "artifacts/presets",
             force=args.force,
         ).as_dict()
         for name in targets
@@ -358,15 +358,16 @@ def _default_dir(explicit: str | None, fallback: str) -> str | None:
 
 
 def _dedupe_dirs(dirs: tuple[Path, ...]) -> tuple[Path, ...]:
-    """Drop repeated directories while keeping their search priority."""
+    """Drop repeated directories, returning `~`-expanded paths in priority order."""
     seen: set[Path] = set()
     unique: list[Path] = []
     for directory in dirs:
-        key = directory.expanduser().resolve()
+        expanded = directory.expanduser()
+        key = expanded.resolve()
         if key in seen:
             continue
         seen.add(key)
-        unique.append(directory)
+        unique.append(expanded)
     return tuple(unique)
 
 
@@ -416,8 +417,10 @@ def _build_gui_app(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         # from the GUI shows up without a restart.
         presets_dirs: tuple[Path, ...] = _dedupe_dirs((Path(args.presets_dir), cache_dir))
     else:
-        presets_dirs = (Path("artifacts/presets"), cache_dir)
+        presets_dirs = _dedupe_dirs((Path("artifacts/presets"), cache_dir))
     presets_dir = _default_dir(args.presets_dir, "artifacts/presets")
+    if presets_dir is not None:
+        presets_dir = str(Path(presets_dir).expanduser())
     if presets_dir is None and cache_dir.is_dir():
         # Fall back to the `kev pull` / Auto-Pull cache so pulled presets show up in the GUI.
         presets_dir = str(cache_dir)
