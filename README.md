@@ -55,10 +55,10 @@ kev gui --model preset:qwen3-0.6b
 Open http://127.0.0.1:8081/ui/. The GUI opens on **Home**, which shows serving status, live `/v1/kev/metrics` KPIs and a short quickstart. Use **Playground** to run Score Spans on the bundled sample logs and see the Before / After compression and Guard v2 Soft Nudges, and **Models** to switch models or inspect presets. **Integrate** has copyable Claude Code / Python / curl snippets, and the Lab screens (**Datasets**, **Train**, **Jobs**) cover training.
 
 - The first run downloads the base model (about 1.2 GB); the Home banner shows a switch in progress until the model is serving.
-- To open the GUI first and enable the model from Home instead, run `kev gui` and press **Enable qwen3-0.6b (Recommended)**.
+- To open the GUI first and enable the model from Home instead, run `kev gui` and press **Enable official model**. The button reads **Enable qwen3-0.6b (Recommended)** only while the preset has not been downloaded yet.
 - To keep it in the background, use `kev up --gui --model preset:qwen3-0.6b`; `kev status` prints the GUI URL and workspace, and `kev down` stops it.
 
-Confirm it worked: Home shows a green serving dot and the model name, Playground returns a compressed result with token counts, and `curl -s http://127.0.0.1:8081/v1/kev/health` returns the serving model.
+Confirm it worked: Home shows a green serving dot, Playground returns a compressed result with token counts, and `curl -s http://127.0.0.1:8081/v1/kev/health` reports `backend` (`mlx` or `torch`), `backbone_id` and `switching: false`. While the model is still loading, `backend` is `heuristic` and `switching` is `true`.
 
 ### 4. Integrate it into your agent
 
@@ -84,7 +84,31 @@ res = kev.score_spans(
 observation = append_nudge(selected_text(res), res.advisory)   # compressed output + at most one nudge line
 ```
 
-Confirm it worked: `curl -s http://127.0.0.1:8081/v1/kev/health` answers and `kev status` shows the serving mode, request counts and compression from `/v1/kev/metrics`.
+The CLI from step 1 lives in its own `uv tool` environment. To import `KevClient`, install `commandkev` in your agent's Python environment too (`pip install commandkev`; no extra is needed).
+
+For a production agent, start in `--mode shadow` (log only, no compression or nudges; run `kev down` first if the server is already running, then `kev up --preset qwen3-0.6b --mode shadow`) and review `/v1/kev/metrics` before switching to `--mode active`: [Shadow Mode → active](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md#6-operations). The repository-bundled sample loop is [`examples/agent_loop.py`](https://github.com/Kewton/CommandKev/blob/main/examples/agent_loop.py) (it is not part of the PyPI package).
+
+The same API over HTTP, with the original `score_spans` payload:
+
+```bash
+curl -s http://127.0.0.1:8081/v1/kev/health
+
+curl -s http://127.0.0.1:8081/v1/kev/score_spans \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "session_id": "demo-1",
+    "intent": "Fix AssertionError in src/calc.py",
+    "token_budget": 120,
+    "spans": [
+      {"span_id": "s0", "text": "tests/test_ok.py::test_1 PASSED\ntests/test_ok.py::test_2 PASSED", "source_type": "test_log", "protected": false, "token_count": 40},
+      {"span_id": "s1", "text": "Traceback (most recent call last):\n  File \"src/calc.py\", line 42\nAssertionError: expected 0 got None", "source_type": "test_log", "protected": true, "token_count": 35}
+    ]
+  }' | python3 -m json.tool
+
+curl -s http://127.0.0.1:8081/v1/kev/metrics
+```
+
+Confirm it worked: `curl -s http://127.0.0.1:8081/v1/kev/health` reports `backend`, `backbone_id` and `switching`, and `kev status` shows the request counts and compression from `/v1/kev/metrics`.
 
 Full guide (modes, thresholds, Fail-Open contract, the sample loop): [English](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.ja.md).
 
@@ -94,7 +118,7 @@ Full guide (modes, thresholds, Fail-Open contract, the sample loop): [English](h
 
 - **Local by default.** `/v1/kev/*` has no authentication. The GUI and server bind to `127.0.0.1`; do not expose them publicly.
 - **Certificate errors.** python.org's Python on macOS does not use the macOS certificate store, so `kev pull` or `kev doctor --online` can fail with `CERTIFICATE_VERIFY_FAILED`. Run `Install Certificates.command`, or set `SSL_CERT_FILE` to a CA bundle (for example `python -m certifi`). CommandKev also falls back to `certifi`'s bundle.
-- **Port 8081 is already in use.** The default port is `8081`, and `kev gui` and `kev up` cannot share a port. Run `kev down`, or pass `--port` (for example `--port 8090`) to both the server and your client.
+- **Port 8081 is already in use.** The default port is `8081`, and `kev gui` and `kev up` cannot share a port. Run `kev down`, or start the server and the management commands with `--port` (for example `kev up --port 8090`, `kev status --port 8090`). The client has no `--port` flag: pass `KevClient(base_url="http://127.0.0.1:8090")` or set `COMMANDKEV_BASE_URL`, and pass `--base-url http://127.0.0.1:8090` to `kev init claude-code`.
 
 ---
 

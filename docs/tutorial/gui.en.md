@@ -59,7 +59,7 @@ kev gui --model preset:qwen3-0.6b   # open http://127.0.0.1:8081/ui/ in a browse
 
 The first launch downloads the base model (about 1.2 GB) before the preset can serve; `kev pull` downloads the small head weights (about 896 KB) and verifies their SHA-256. The GUI opens on **Home**, and the Playground, Models and Integrate screens are described below.
 
-Presets saved by `kev pull` (`~/.cache/commandkev/presets/`) show up in the model list automatically when `kev gui` starts. To open the GUI first and enable the preset from Home instead, run `kev gui` and press **Enable qwen3-0.6b (Recommended)**. To keep the GUI in the background, use `kev up --gui --model preset:qwen3-0.6b`; `kev status` shows its URL and workspace, and `kev down` stops it.
+Presets saved by `kev pull` (`~/.cache/commandkev/presets/`) show up in the model list automatically when `kev gui` starts. To open the GUI first and enable the preset from Home instead, run `kev gui` and press **Enable official model**. The button reads **Enable qwen3-0.6b (Recommended)** only while the preset has not been downloaded yet. To keep the GUI in the background, use `kev up --gui --model preset:qwen3-0.6b`; `kev status` shows its URL and workspace, and `kev down` stops it.
 
 **Working from a checkout (development):** clone the repository and sync the extras instead of installing the tool.
 
@@ -97,7 +97,7 @@ Home answers "what is happening right now" on one screen.
 
 ### State-aware hero banner
 
-- **No model selected (`heuristic`)**: an onboarding banner appears. Press **Enable qwen3-0.6b (Recommended)** to pull the preset if needed and switch to it automatically when the download finishes (or switch immediately if it is already downloaded). **Browse models** lets you choose manually.
+- **No model selected (`heuristic`)**: an onboarding banner appears. Press **Enable official model** to pull the preset if needed and switch to it automatically when the download finishes (or switch immediately if it is already downloaded). The button reads **Enable qwen3-0.6b (Recommended)** only while the preset has not been downloaded yet. **Browse models** lets you choose manually.
 - **A real model is serving**: the banner shows the model, backend, mode, backbone and API URL, with shortcuts for **Try Playground**, **Integration guide** and **Switch model**.
 
 ### Live KPIs (`GET /v1/kev/metrics`)
