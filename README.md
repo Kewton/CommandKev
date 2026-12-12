@@ -183,15 +183,15 @@ You can train the small PHOTON-inspired adapter and the signal heads on your own
 
 ```bash
 kev extract --synthetic 24 --out-dir /tmp/kev_data --val-ratio 0.25 --group-key task_id
-kev train --data-dir /tmp/kev_data --out-dir /tmp/kev_ckpt --backend torch --epochs 3
-kev calibrate --weights /tmp/kev_ckpt/model.safetensors --data-dir /tmp/kev_data --backend torch
-kev eval --weights /tmp/kev_ckpt/model.safetensors --data-dir /tmp/kev_data --budget 500 --backend torch
-kev bench --weights /tmp/kev_ckpt/model.safetensors --num-runs 3 --num-spans 8 --backend torch
+kev train --data-dir /tmp/kev_data --out-dir /tmp/kev_ckpt --backend auto --epochs 3
+kev calibrate --weights /tmp/kev_ckpt/model.safetensors --data-dir /tmp/kev_data --backend auto
+kev eval --weights /tmp/kev_ckpt/model.safetensors --data-dir /tmp/kev_data --budget 500 --backend auto
+kev bench --weights /tmp/kev_ckpt/model.safetensors --num-runs 3 --num-spans 8 --backend auto
 ```
 
 **Train on Colab and use it locally.** The detailed walkthrough is in the [Colab guide](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md) ([日本語](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.ja.md) / [English](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.en.md)):
 
-1. Prepare training data and put it on Google Drive (create it locally and upload it, or run `kev extract` / `kev corpus build` inside Colab).
+1. Prepare training data and put it on Google Drive (create it locally and upload it, or run `kev extract` / `kev corpus build` inside Colab). If you build a corpus, train on its `repo_stratified_task_split/` directory, not the parent folder.
 2. Install CommandKev in Colab with `commandkev[train]`; Colab's CUDA PyTorch is reused and `server` is not needed.
 3. Run `kev train` → `kev calibrate` → (optionally) `kev eval`, saving the run to Drive.
 4. Download the `model.safetensors` and `model.head_meta.json` produced after calibration.

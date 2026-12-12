@@ -7,7 +7,7 @@
 Google Colab の NVIDIA GPU ランタイム（無料枠 **T4**、**L4**、**A100**）で、CommandKev のアダプターとヘッドを学習し、較正済みの重みを手元へ持ち帰る手順です。持ち帰るのは数 MB のアダプターとヘッドだけで、バックボーンは手元の Kev が Hugging Face から自動で取得します。PyTorch で学習した重みは、Mac（MLX）でも変換なしに使えます。
 
 > [!NOTE]
-> このページは Colab 実機での実行を前提とした手順です。初回はノートブックを 1 回実行して、手元の版で最後まで通ることを確認してください。時間とメモリの数値は、実測の出典がないものは「目安」としています。
+> このページの Colab 固有の Python コード（環境変数、設定の取り出し、`serve_config.yaml` の作成、zip の作成）は、Drive のパスを一時フォルダに置き換えてネットワーク無しで実行して確認しています。Colab 実機、GPU での学習、ノートブックの実行は未確認です。初回はノートブックを 1 回実行して、手元の版で最後まで通ることを確認してください。時間とメモリの数値は、実測の出典がないものは「目安」としています。
 
 ## このガイドの位置づけ
 
@@ -20,24 +20,28 @@ Google Colab の NVIDIA GPU ランタイム（無料枠 **T4**、**L4**、**A100
 1. 学習データを用意して Google Drive に置きます（手元で作って上げるか、Colab の中で `kev extract` / `kev corpus build` で作ります）。
 2. Colab に CommandKev を入れます。`train` extra を使い、Colab に最初から入っている CUDA 版 PyTorch を再利用します。`server` extra は不要です。
 3. `kev train` → `kev calibrate` →（任意で）`kev eval` を実行し、結果を Drive に保存します。
-4. 較正が終わった後の `model.safetensors` と `model.head_meta.json` を手元にダウンロードします。
+4. `model.safetensors` と `model.head_meta.json`、および `serve_config.yaml` を手元にダウンロードします。
 5. 手元で使います。GUI の **＋ Colab 等からモデルを取り込む**、または `kev up --weights ... --config ...`（`kev serve` も同じ）です。
 
 ## 2. GPU と dtype
 
 CommandKev は CUDA デバイスの Compute Capability（`major >= 8`）と `torch.cuda.is_bf16_supported(including_emulation=False)` を見て dtype を選びます。T4 のように `bf16` ネイティブ非対応の GPU でも、クラッシュせずに `float16` / `float32` へフォールバックします。
 
-| Colab GPU | VRAM | Compute Capability | 推奨テンプレートと `micro_batch_size` の目安 |
+| Colab GPU | VRAM | Compute Capability | 推奨テンプレートと `backbone.micro_batch_size` の目安 |
 | :--- | :---: | :---: | :--- |
-| **T4（無料枠）** | 15 GB | 7.5 (Turing) | `preset_qwen3_0.6b.yaml` / `preset_qwen3.5_0.8b.yaml`（`micro_batch_size: 16`）、`preset_qwen3.5_4b.yaml`（`micro_batch_size: 4〜8`） |
-| **L4** | 24 GB | 8.9 (Ada) | 全テンプレートが快適（`preset_qwen3.5_4b.yaml`: `micro_batch_size: 16〜24`） |
-| **A100** | 40 / 80 GB | 8.0 (Ampere) | 全テンプレートが高速（`micro_batch_size: 24〜32`） |
+| **T4（無料枠）** | 15 GB | 7.5 (Turing) | `preset_qwen3_0.6b.yaml` / `preset_qwen3.5_0.8b.yaml`（`backbone.micro_batch_size: 16`）、`preset_qwen3.5_4b.yaml`（`backbone.micro_batch_size: 4〜8`） |
+| **L4** | 24 GB | 8.9 (Ada) | 全テンプレートが快適（`preset_qwen3.5_4b.yaml`: `backbone.micro_batch_size: 16〜24`） |
+| **A100** | 40 / 80 GB | 8.0 (Ampere) | 全テンプレートが高速（`backbone.micro_batch_size: 24〜32`） |
 
-バックボーンは凍結したままなので、GPU メモリの大半はバックボーンが使います。アダプターとヘッドは数 MB です。保存される `.safetensors` は常に `float32` です。
+バックボーンは凍結したままなので、GPU メモリの大半はバックボーンが使います。アダプターとヘッドは数 MB です。保存される `.safetensors` は常に `float32` です。メモリが足りないときは、設定 YAML の `backbone.micro_batch_size` を下げてください。
 
-## 3. Google Drive と版をそろえる
+## 3. Drive と環境変数
 
 Colab のランタイムはアイドル切断や上限時間で `/content` が消えます。**モデルキャッシュはローカル SSD、学習データ・Feature Cache・チェックポイント・ログは Google Drive** に分けるのがおすすめです。
+
+**重要:** `!` や `%%bash` のセルで実行した `export` は、次のセルに残りません。環境変数は Python セルの `os.environ[...]` で設定してください。以降の `%%bash` セルは、その環境変数を引き継ぎます。
+
+まず、Python セルで Drive をマウントします。
 
 ```python
 from google.colab import drive
@@ -45,27 +49,24 @@ from google.colab import drive
 drive.mount("/content/drive")
 ```
 
-```bash
-export KEV_DRIVE_ROOT="/content/drive/MyDrive/commandkev"
-mkdir -p "$KEV_DRIVE_ROOT/data" "$KEV_DRIVE_ROOT/cache" "$KEV_DRIVE_ROOT/runs"
+次に、Python セルでパスを設定します。`RUN_DIR` と `CACHE_FILE` は、後の「重みを持ち帰る」でも同じものを使います。
 
-export HF_HOME="/content/.cache/huggingface"
-mkdir -p "$HF_HOME"
+<!-- colab-settings -->
+```python
+import os
+from pathlib import Path
+
+drive_root = Path(os.environ.get("KEV_DRIVE_ROOT", "/content/drive/MyDrive/commandkev"))
+os.environ["KEV_DRIVE_ROOT"] = str(drive_root)
+os.environ["HF_HOME"] = os.environ.get("HF_HOME", "/content/.cache/huggingface")
+os.environ["KEV_CONFIGS_DIR"] = os.environ.get("KEV_CONFIGS_DIR", "/content/configs")
+os.environ["RUN_DIR"] = str(drive_root / "runs" / "qwen3_0.6b_run")
+os.environ["CACHE_FILE"] = str(drive_root / "cache" / "qwen3_0.6b_features.npz")
+for path in (drive_root / "data", drive_root / "cache", Path(os.environ["HF_HOME"])):
+    path.mkdir(parents=True, exist_ok=True)
 ```
 
-Colab と手元の CommandKev は**同じ版**にそろえてください。重みのメタデータの形式（`schema_version`）が違うと読み込めません。このガイドでは版を `<version>` と書きます。手元の版に合わせて読み替えてください。
-
-```bash
-pip install 'commandkev[train]==<version>'
-```
-
-リポジトリから入れる場合も、同じ版のタグを使ってください。
-
-```bash
-git clone --branch v<version> https://github.com/Kewton/CommandKev.git
-```
-
-Gated モデルやレート制限のために Hugging Face トークンを使う場合は、Colab Secrets から読み込みます。
+Gated モデルやレート制限のために Hugging Face トークンを使う場合は、Colab Secrets から読み込みます（Python セル）。
 
 ```python
 import os
@@ -77,49 +78,27 @@ os.environ["HF_TOKEN"] = userdata.get("HF_TOKEN")
 
 ## 4. インストール
 
-`train` extra だけを入れます。Colab の CUDA 版 PyTorch を上書きしないよう、`torch` extra は入れません。
+Colab と手元の CommandKev は**同じ版**にそろえてください。重みのメタデータの形式（`schema_version`）が違うと読み込めません。このガイドでは版を `<version>` と書きます。手元の版に合わせて読み替えてください。
+
+### PyPI から入れる（推奨）
+
+Colab の CUDA 版 PyTorch を上書きしないよう、`torch` extra は入れません。`train` extra だけを入れます（`server` extra は不要です）。次のブロックは `%%bash` セルで実行します。
 
 ```bash
 pip install 'commandkev[train]==<version>'
 kev --help
 ```
 
-`git clone` から入れる場合は、仮想環境を作らずに `pip install -e '.[train]'` で入れます。
+設定ファイルは `/content/configs` に取り出します（Python セル）。
 
-```bash
-cd /content/CommandKev
-pip install -e '.[train]'
-kev --help
-```
-
-GPU が見えているか確かめます。
-
-```bash
-python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu')"
-```
-
-## 5. 学習データを用意する
-
-合成データで動作確認するなら、Colab の中で作れます。
-
-```bash
-kev extract --synthetic 24 --out-dir "$KEV_DRIVE_ROOT/data/smoke" --val-ratio 0.25 --group-key task_id
-```
-
-自分のトレースや公開 SWE コーパスを使う場合は、Drive の `$KEV_DRIVE_ROOT/data/corpus` に置くか、Colab の中で作ります。公開コーパスの取り込みには `train` extra の `datasets` を使います。
-
-```bash
-kev corpus build --out-dir "$KEV_DRIVE_ROOT/data/corpus" --public-swe-resolved 200 --public-swe-unresolved 100
-```
-
-PyPI から入れた場合、設定 YAML はパッケージに同梱されています。次のコードで取り出します。
-
+<!-- colab-extract-configs -->
 ```python
+import os
 from importlib.resources import files
 from pathlib import Path
 
-configs_dir = Path("/content/configs")
-configs_dir.mkdir(exist_ok=True)
+configs_dir = Path(os.environ["KEV_CONFIGS_DIR"])
+configs_dir.mkdir(parents=True, exist_ok=True)
 bundled = files("commandkev.resources.configs")
 for name in (
     "train_default.yaml",
@@ -132,56 +111,101 @@ for name in (
     )
 ```
 
-## 6. 学習・較正・評価
+### git clone から入れる
 
-まずは `train_default.yaml`（ダミーのバックボーン）で、最後まで通ることを確かめます。
+同じ版のタグを使います。次のブロックは `%%bash` セルで実行します。
 
 ```bash
-export RUN_DIR="$KEV_DRIVE_ROOT/runs/smoke_$(date +%Y%m%d_%H%M%S)"
-export CACHE_FILE="$KEV_DRIVE_ROOT/cache/smoke_features.npz"
-
-kev train --config /content/configs/train_default.yaml --data-dir "$KEV_DRIVE_ROOT/data/smoke" --out-dir "$RUN_DIR" --feature-cache "$CACHE_FILE" --backend torch --epochs 3
-kev calibrate --weights "$RUN_DIR/model.safetensors" --config /content/configs/train_default.yaml --data-dir "$KEV_DRIVE_ROOT/data/smoke" --feature-cache "$CACHE_FILE" --backend torch
-kev eval --weights "$RUN_DIR/model.safetensors" --config /content/configs/train_default.yaml --data-dir "$KEV_DRIVE_ROOT/data/smoke" --feature-cache "$CACHE_FILE" --budget 500 --backend torch
-kev bench --config /content/configs/train_default.yaml --weights "$RUN_DIR/model.safetensors" --backend torch --num-runs 10 --num-spans 16
+git clone --branch v<version> https://github.com/Kewton/CommandKev.git
+cd /content/CommandKev
+pip install -e '.[train]'
+kev --help
 ```
 
-次に、実バックボーンで学習します。T4 では `preset_qwen3_0.6b.yaml` から始めてください。
+`git clone` した場合、設定はリポジトリ直下の `./configs` にあります。Python セルで `os.environ["KEV_CONFIGS_DIR"] = "/content/CommandKev/configs"` を設定してください。
+
+`pip install -e` の直後は、起動済みの IPython カーネルが新しい `.pth` を読み込んでおらず、同じカーネルから `import commandkev` すると `ModuleNotFoundError` になることがあります。その場合はランタイムを再起動してから、上の設定セルをやり直してください。
+
+GPU が見えているか確かめます（`%%bash` セル）。
 
 ```bash
-export PRESET="/content/configs/preset_qwen3_0.6b.yaml"
-export RUN_DIR="$KEV_DRIVE_ROOT/runs/qwen3_0.6b_$(date +%Y%m%d_%H%M%S)"
-export CACHE_FILE="$KEV_DRIVE_ROOT/cache/qwen3_0.6b_features.npz"
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu')"
+```
 
-kev train --config "$PRESET" --data-dir "$KEV_DRIVE_ROOT/data/corpus" --out-dir "$RUN_DIR" --feature-cache "$CACHE_FILE" --backend torch
-kev calibrate --weights "$RUN_DIR/model.safetensors" --config "$PRESET" --data-dir "$KEV_DRIVE_ROOT/data/corpus" --feature-cache "$CACHE_FILE" --backend torch
-kev eval --weights "$RUN_DIR/model.safetensors" --config "$PRESET" --data-dir "$KEV_DRIVE_ROOT/data/corpus" --feature-cache "$CACHE_FILE" --budget 500 --backend torch --result-json "$RUN_DIR/eval.json"
+## 5. 学習データを用意する
+
+合成データで動作確認するなら、Colab の中で作れます（`%%bash` セル）。
+
+```bash
+kev extract --synthetic 24 --out-dir "$KEV_DRIVE_ROOT/data/smoke" --val-ratio 0.25 --group-key task_id
+```
+
+自分のトレースを使う場合も、`kev extract` の `--out-dir` をそのまま `--data-dir` に渡します。
+
+```bash
+kev extract --traces "$KEV_DRIVE_ROOT/data/traces.jsonl" --out-dir "$KEV_DRIVE_ROOT/data/my_traces" --val-ratio 0.25 --group-key task_id
+```
+
+公開 SWE コーパスを作る場合（`%%bash` セル）。`train` extra の `datasets` を使います。
+
+```bash
+kev corpus build --out-dir "$KEV_DRIVE_ROOT/data/corpus" --public-swe-resolved 200 --public-swe-unresolved 100
+```
+
+`kev corpus build` は `--out-dir` の下に `repo_stratified_task_split/` と `unseen_repo_split/` を作ります。学習の `--data-dir` には **split のフォルダ** を渡してください。親フォルダを渡すと、エラーにならず 0 件で学習が終わってしまいます。
+
+- `repo_stratified_task_split/`: タスク単位で train / val / test に分割
+- `unseen_repo_split/`: リポジトリ単位で分割（val / test は学習で見ていないリポジトリ）
+
+## 6. 学習・較正・評価
+
+まずは `train_default.yaml`（ダミーのバックボーン）で、最後まで通ることを確かめます。次のブロックは `%%bash` セルで実行します。
+
+```bash
+kev train --config "$KEV_CONFIGS_DIR/train_default.yaml" --data-dir "$KEV_DRIVE_ROOT/data/smoke" --out-dir "$RUN_DIR" --feature-cache "$CACHE_FILE" --backend torch --epochs 3
+kev calibrate --weights "$RUN_DIR/model.safetensors" --config "$KEV_CONFIGS_DIR/train_default.yaml" --data-dir "$KEV_DRIVE_ROOT/data/smoke" --feature-cache "$CACHE_FILE" --backend torch
+kev eval --weights "$RUN_DIR/model.safetensors" --config "$KEV_CONFIGS_DIR/train_default.yaml" --data-dir "$KEV_DRIVE_ROOT/data/smoke" --feature-cache "$CACHE_FILE" --budget 500 --backend torch --result-json "$RUN_DIR/eval.json"
+kev bench --config "$KEV_CONFIGS_DIR/train_default.yaml" --weights "$RUN_DIR/model.safetensors" --backend torch --num-runs 10 --num-spans 16
+```
+
+次に、実バックボーンで学習します（`%%bash` セル）。T4 では `preset_qwen3_0.6b.yaml` から始めてください。`--data-dir` は `repo_stratified_task_split/` を指定します。評価では `--eval-split test` を使えます。
+
+```bash
+kev train --config "$KEV_CONFIGS_DIR/preset_qwen3_0.6b.yaml" --data-dir "$KEV_DRIVE_ROOT/data/corpus/repo_stratified_task_split" --out-dir "$RUN_DIR" --feature-cache "$CACHE_FILE" --backend torch
+kev calibrate --weights "$RUN_DIR/model.safetensors" --config "$KEV_CONFIGS_DIR/preset_qwen3_0.6b.yaml" --data-dir "$KEV_DRIVE_ROOT/data/corpus/repo_stratified_task_split" --feature-cache "$CACHE_FILE" --backend torch
+kev eval --weights "$RUN_DIR/model.safetensors" --config "$KEV_CONFIGS_DIR/preset_qwen3_0.6b.yaml" --data-dir "$KEV_DRIVE_ROOT/data/corpus/repo_stratified_task_split" --eval-split test --budget 500 --backend torch --result-json "$RUN_DIR/eval.json"
 ```
 
 `--feature-cache` を Drive に置くと、ランタイムが切れて再実行してもバックボーンの再推論を省略できます。`kev train` は起動時に `--out-dir` の `train_log.jsonl` を初期化するので、やり直すときは新しい `--out-dir` を指定し、`--feature-cache` だけ共有してください。
 
+`kev train` は既定で最良の重みを `model.safetensors` に戻す（`restore_best`）ので、通常は `model.safetensors` をそのまま持ち帰れます。`best.safetensors` を使う場合は、Colab の中で先に `kev calibrate --weights "$RUN_DIR/best.safetensors" ...` を実行してください。
+
 ## 7. 重みを持ち帰る
 
-Drive の `$RUN_DIR` から、**較正が終わった後の 2 ファイル**をダウンロードします。
+Drive の `$RUN_DIR` から、**較正が終わった後のファイル**をダウンロードします。最低限必要なのは次の 2 つです。
 
 ```text
 model.safetensors
 model.head_meta.json
 ```
 
-`weights.py` は読み込み時に `.safetensors` の SHA-256 を `head_meta.json` の `weights_sha256` と照合します。`best.safetensors` と `model.head_meta.json` を組み合わせると `WeightCompatibilityError` になります。`best.safetensors` を使うときは、同じく較正後の `best.head_meta.json` と組にしてください。
+`weights.py` は読み込み時に `.safetensors` の SHA-256 を `head_meta.json` の `weights_sha256` と照合します。`best.safetensors` と `model.head_meta.json` を組み合わせると `WeightCompatibilityError` になります。`best.safetensors` を使うときは、そのファイルに対して `kev calibrate` を実行し、`best.head_meta.json` と組にしてください。
 
-学習テンプレートから配信用の `serve_config.yaml` を作っておくと、手元での配信が 1 コマンドになります。
+手元での配信に使う `serve_config.yaml` も、同じ `$RUN_DIR` に作ります（Python セル）。`RUN_DIR` は 3 章で設定したものと同じです。
 
+<!-- colab-serve-config -->
 ```python
+import os
 from pathlib import Path
 
 import yaml
 
 from commandkev.config import load_train_config
 
-train_cfg = load_train_config("/content/configs/preset_qwen3_0.6b.yaml")
-run_dir = Path("/content/drive/MyDrive/commandkev/runs/qwen3_0.6b_run")
+configs_dir = Path(os.environ["KEV_CONFIGS_DIR"])
+train_config_name = os.environ.get("KEV_TRAIN_CONFIG", "preset_qwen3_0.6b.yaml")
+train_cfg = load_train_config(configs_dir / train_config_name)
+run_dir = Path(os.environ["RUN_DIR"])
 serve_config_path = run_dir / "serve_config.yaml"
 serve_config_path.write_text(
     yaml.safe_dump(
@@ -197,7 +221,48 @@ serve_config_path.write_text(
 )
 ```
 
-`serve_default.yaml` と `serve_qwen3_0.6b.yaml` は学習した重みには使わないでください。バックボーンの指定が学習時と一致しないためです。
+持ち帰るファイルを zip にまとめます（Python セル）。`serve_config.yaml` を含め、存在すれば `train_log.jsonl`・`eval.json`・`calibration.json` も入れます。
+
+<!-- colab-package-weights -->
+```python
+import hashlib
+import os
+import zipfile
+from pathlib import Path
+
+run_dir = Path(os.environ["RUN_DIR"])
+export_dir = Path(os.environ["KEV_DRIVE_ROOT"]) / "exports"
+export_dir.mkdir(parents=True, exist_ok=True)
+zip_path = export_dir / f"{run_dir.name}.zip"
+
+package_files = [
+    run_dir / "model.safetensors",
+    run_dir / "model.head_meta.json",
+    run_dir / "serve_config.yaml",
+]
+for name in ("train_log.jsonl", "eval.json", "calibration.json"):
+    candidate = run_dir / name
+    if candidate.is_file():
+        package_files.append(candidate)
+
+manifest = []
+for path in package_files:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest.append(f"{digest}  {path.name}")
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+    for path in package_files:
+        archive.write(path, arcname=path.name)
+    archive.writestr("SHA256SUMS.txt", "\n".join(manifest) + "\n")
+print(zip_path)
+```
+
+最後にダウンロードします（Colab の Python セル）。
+
+```python
+from google.colab import files
+
+files.download(str(zip_path))
+```
 
 ## 8. 手元で使う
 
@@ -213,27 +278,33 @@ kev status
 kev down
 ```
 
-`kev serve` でも同じ設定を使えます。
+`kev serve` でも同じ設定を使えます。`serve_config.yaml` の `backend: auto` が選ばれるため、`--backend` は省略できます。
 
 ```bash
-kev serve --config serve_config.yaml --weights model.safetensors --backend mlx --mode shadow --port 8081
+kev serve --config serve_config.yaml --weights model.safetensors --mode shadow --port 8081
 ```
 
-Mac では `--backend mlx`、NVIDIA GPU / CPU では `--backend torch` を指定します。バックボーンは初回利用時に Hugging Face から自動で取得されます。
+Mac では MLX、NVIDIA GPU / CPU では PyTorch が選ばれます。バックボーンは初回利用時に Hugging Face から自動で取得されます。
+
+手元に保存済みのバックボーンを使う場合は、設定 YAML で `backbone.backbone_id` を学習時と完全に一致させたまま、`backbone.model_path` にローカルディレクトリを指定してください（例: `backbone_id: "Qwen/Qwen3-0.6B-Base"`、`model_path: "~/models/Qwen3-0.6B-Base"`）。`backbone_id` が違うと `WeightCompatibilityError` になります。
+
+学習した重みには、`serve_default.yaml` と `serve_qwen3_0.6b.yaml` を使わないでください。`serve_default.yaml` は実モデルの重みで読み込みエラーになり、`serve_qwen3_0.6b.yaml` は `backbone.max_tokens`（128）と `adapter.rope_theta`（10000）が学習時（256 / 1000000）と違うため、結果が黙って変わります。
 
 ## 9. colab-mcp で半自動化する
 
 Google 公式の [`colab-mcp`](https://github.com/googlecolab/colab-mcp) を MCP クライアント（Antigravity / Claude Code / Cursor など）へ登録すると、ローカルの AI エージェントから Colab のセル実行とログ取得を操作できます。
 
-- 既定ブラウザを Google Chrome にしてください。ヘッドレス完全無人実行はできず、ログイン済みの Chrome が接続元として必要です。
+- **既定ブラウザを Google Chrome にしてください。** ヘッドレス完全無人実行はできず、ログイン済みの Chrome が接続元として必要です。macOS の既定ブラウザが Safari のままだと、Private Network Access (PNA) 制限でローカル WebSocket 接続がブロックされ、`open_colab_browser_connection` がタイムアウトします。
 - `drive.mount()` の OAuth 承認は、初回だけユーザーがブラウザで行います。
 - `colab-mcp` が開くノートブックは既定で CPU ランタイムです。学習前にメニューから T4 / L4 / A100 を選んでください。
 - スクラッチノートブックの `/content` はセッション終了で消えます。重要なデータと重みは必ず Drive へ書き出してください。
 
 ## 10. トラブルシューティング
 
-- **ランタイムが切れた**: 再接続して `drive.mount()` をやり直し、同じ `--feature-cache` と新しい `--out-dir` で再実行します。
+- **学習が 0 件で終わる**: `--data-dir` にコーパスの親フォルダを渡しています。`repo_stratified_task_split/` または `unseen_repo_split/` を指定してください。
+- **`pip install -e` の後で `ModuleNotFoundError`**: 起動済みカーネルが `.pth` を読み込んでいません。ランタイムを再起動し、設定セルをやり直してください。
+- **ランタイムが切れた**: 再接続して `drive.mount()` と設定セルをやり直し、同じ `--feature-cache` と新しい `--out-dir` で再実行します。
 - **`WeightCompatibilityError`**: 持ち帰った `model.safetensors` と `model.head_meta.json` の組が違うか、`schema_version` が手元の CommandKev と違います。版をそろえ、較正後の 2 ファイルを組で持ってきてください。
-- **`backbone_id` が違う**: GUI で取り込むときに、学習で使ったのと同じ学習テンプレートを割り当ててください。
+- **`backbone_id` が違う**: GUI で取り込むときに、学習で使ったのと同じ学習テンプレートを割り当ててください。ローカルのバックボーンを使う場合は `backbone.model_path` を指定し、`backbone_id` は変えないでください。
 - **`bf16` の警告が出る**: T4 では正常です。`float16` / `float32` へ自動でフォールバックしています。
 - **ディスクが足りない**: `uv sync` は CUDA 版 PyTorch を別途ダウンロードします。このガイドの `pip install 'commandkev[train]==<version>'` は Colab の PyTorch を使うため、追加のダウンロードはありません。

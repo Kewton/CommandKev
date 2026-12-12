@@ -7,7 +7,7 @@ CommandKev のアダプターとヘッド（`SpanScorerHead` / `GuardHead`）を
 このページでは、Mac（Apple Silicon、MLX）と NVIDIA GPU（Linux / Windows、PyTorch CUDA）を扱います。Google Colab は [Colab 学習ガイド](colab_training.ja.md) を参照してください。
 
 > [!NOTE]
-> このページのコマンドは、Mac（Apple Silicon、MLX）と CPU（PyTorch）で実際に実行して確認しています。NVIDIA GPU と Windows では未確認です。時間とメモリの数値は、実測の出典がないものは「目安」としています。
+> このページのコマンドは、Mac（Apple Silicon、MLX だけを入れた一時環境）と CPU（PyTorch だけを入れた一時環境）で、合成データ + `train_default.yaml` の最小手順と `kev up` → `/v1/kev/health` を実行して確認しています。公式プリセットとの比較は、`Qwen/Qwen3-0.6B-Base` を合成データで 1 epoch 学習した重みと公式プリセットで 1 回実行して確認しています。NVIDIA GPU、Windows、公開 SWE コーパス、自分のトレース、GUI のクリック操作、Colab 実機は未確認です。時間とメモリの数値は、実測の出典がないものは「目安」としています。
 
 ## 環境と操作の組み合わせ
 
@@ -19,37 +19,30 @@ CommandKev のアダプターとヘッド（`SpanScorerHead` / `GuardHead`）を
 
 GUI の学習タブは、データセット・学習テンプレート（YAML）・学習後の較正 / 評価を 1 つのジョブとして実行します。画面の操作は [GUI チュートリアル 7 章](tutorial/gui.ja.md#7-学習lab) を参照してください。
 
-## 学習データを用意する
+## インストール
 
-学習には `span_train.jsonl` / `span_val.jsonl` / `guard_train.jsonl` / `guard_val.jsonl` が必要です。次の 3 つから選びます。
+| 環境 | GUI / 配信 | CLI での学習 |
+| :--- | :--- | :--- |
+| Mac（Apple Silicon） | `uv tool install 'commandkev[mlx,server]'` | `pip install 'commandkev[mlx,server]'` |
+| NVIDIA GPU | `uv tool install 'commandkev[torch,server]'` | `pip install 'commandkev[torch,server]'` |
+| 公開 SWE コーパスを使う場合 | 上に `train` を追加 | 上に `train` を追加 |
 
-### 合成データ（動作確認）
+`train` extra（`datasets`、`transformers`）が要るのは、公開 SWE コーパスを取り込むときだけです。合成データと自分のトレースの学習には要りません。
 
-```bash
-kev extract --synthetic 24 --out-dir data --val-ratio 0.25 --group-key task_id
-```
-
-数秒で終わり、ダウンロードも不要です。まずはこのデータで、学習・較正・評価が最後まで通ることを確かめてください。
-
-### 自分のトレース
-
-エージェントの実行記録（`AgentTraceRecord` 形式の JSONL）から学習データを作ります。
+CLI での学習は、仮想環境を作ってから入れます。以下の例は `kev` で書きますが、`kev` が PATH に無い場合は `python -m commandkev.cli` に置き換えてください。
 
 ```bash
-kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id
+python -m venv .venv
+source .venv/bin/activate
+pip install 'commandkev[torch,server]'
+kev --help
 ```
 
-### 公開 SWE コーパス
-
-```bash
-kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100
-```
-
-公開コーパスの取り込みには Hugging Face の `datasets` を使うため、`train` extra（`datasets`、`transformers`）が要ります。合成データと自分のトレースだけなら `train` extra は要りません。
+Mac では `commandkev[torch,server]` の代わりに `commandkev[mlx,server]` を入れます。`uv tool install` で GUI と配信だけを使う場合、同梱の設定は GUI が自分で解決します。
 
 ## 同梱の設定を使う
 
-PyPI から入れた場合、`configs/` は手元にありません。設定はパッケージに同梱されているので、次のコードでカレントディレクトリの `configs/` に取り出してから、`--config configs/train_default.yaml` のように指定します。
+PyPI から入れた場合、`configs/` は手元にありません。設定はパッケージに同梱されているので、仮想環境の `python` で次のコードを実行し、カレントディレクトリの `configs/` に取り出します。
 
 <!-- training-extract-configs -->
 ```python
@@ -70,41 +63,55 @@ for name in (
     )
 ```
 
-`uv tool install` で入れた CLI は専用の環境に閉じるため、上のコードを手元の `python` からは実行できません。CLI で学習するときは、次のように仮想環境へ入れてから `python -m commandkev.cli` を使います。GUI は同梱の設定を自分で解決するので、この取り出しは要りません。
+`uv tool install` の環境は `kev` 専用で、手元の `python` からは `commandkev` を import できません。CLI で学習するときは仮想環境に入れ、その `python` で上のコードを実行してから `kev train --config configs/...` を使ってください。
 
-## インストール
+## 学習データを用意する
 
-| 環境 | GUI / 配信 | CLI での学習 |
-| :--- | :--- | :--- |
-| Mac（Apple Silicon） | `uv tool install 'commandkev[mlx,server]'` | `pip install 'commandkev[mlx,server]'` |
-| NVIDIA GPU | `uv tool install 'commandkev[torch,server]'` | `pip install 'commandkev[torch,server]'` |
-| 公開 SWE コーパスを使う場合 | 上に `train` を追加 | 上に `train` を追加 |
+学習には `span_train.jsonl` / `span_val.jsonl` / `guard_train.jsonl` / `guard_val.jsonl` が必要です。評価に `test` split を使う場合は、`span_test.jsonl` / `guard_test.jsonl` も使います。
 
-CLI での学習は、仮想環境を作ってから入れます。
+### 合成データ（動作確認）
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install 'commandkev[torch,server]'
-python -m commandkev.cli --help
+kev extract --synthetic 24 --out-dir data --val-ratio 0.25 --group-key task_id
 ```
 
-Mac では `commandkev[torch,server]` の代わりに `commandkev[mlx,server]` を入れます。`train` extra が要るのは公開 SWE コーパスを使うときだけです。
+数秒で終わり、ダウンロードも不要です。学習の `--data-dir` には、この `data` をそのまま渡します。
+
+### 自分のトレース
+
+エージェントの実行記録（`AgentTraceRecord` 形式の JSONL）から学習データを作ります。`--data-dir` には `kev extract` の `--out-dir` を渡します。
+
+```bash
+kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id
+```
+
+### 公開 SWE コーパス
+
+```bash
+kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100
+```
+
+`kev corpus build` は、`--out-dir` の下に `repo_stratified_task_split/` と `unseen_repo_split/` を作ります。学習の `--data-dir` には **split のフォルダ** を渡してください。
+
+- `repo_stratified_task_split/`: タスク単位で train / val / test に分割
+- `unseen_repo_split/`: リポジトリ単位で分割（val / test は学習で見ていないリポジトリ）
+
+`--data-dir workspace/datasets/corpus_400` のように親フォルダを渡すと、学習はエラーにならず、0 件のデータで「成功」してしまいます。`--data-dir workspace/datasets/corpus_400/repo_stratified_task_split` のように、必ず split のフォルダを指定してください。評価では `--eval-split test` を使えます。
 
 ## 最小の手順（共通）
 
-`train_default.yaml`（ダミーのバックボーン）と合成データで、学習・較正・評価・ベンチを最後まで通します。`configs/` は前の節で取り出した前提です。
+`train_default.yaml`（ダミーのバックボーン）と合成データで、学習・較正・評価・ベンチを最後まで通します。`configs/` は前の節で取り出した前提です。`--backend auto` は、MLX が入っていれば MLX、無ければ PyTorch を選びます。
 
 <!-- training-minimal-pipeline -->
 ```bash
 kev extract --synthetic 24 --out-dir data --val-ratio 0.25 --group-key task_id
-kev train --config configs/train_default.yaml --data-dir data --out-dir run --feature-cache cache/features.npz --backend torch --epochs 3
-kev calibrate --weights run/model.safetensors --config configs/train_default.yaml --data-dir data --feature-cache cache/features.npz --backend torch
-kev eval --weights run/model.safetensors --config configs/train_default.yaml --data-dir data --feature-cache cache/features.npz --budget 500 --backend torch
-kev bench --config configs/train_default.yaml --weights run/model.safetensors --backend torch --num-runs 3 --num-spans 8
+kev train --config configs/train_default.yaml --data-dir data --out-dir run --feature-cache cache/features.npz --backend auto --epochs 3
+kev calibrate --weights run/model.safetensors --config configs/train_default.yaml --data-dir data --feature-cache cache/features.npz --backend auto
+kev eval --weights run/model.safetensors --config configs/train_default.yaml --data-dir data --feature-cache cache/features.npz --budget 500 --backend auto
+kev bench --config configs/train_default.yaml --weights run/model.safetensors --backend auto --num-runs 3 --num-spans 8
 ```
 
-`kev train` は `run/model.safetensors` と `run/model.head_meta.json` を、`kev calibrate` は `model.head_meta.json` をその場で更新します。`--feature-cache` を同じパスに指定すると、2 回目以降はバックボーンの再推論を省略できます。
+`kev train` は `run/model.safetensors` と `run/model.head_meta.json` を書き、`kev calibrate` は `run/model.head_meta.json` をその場で更新します。`--feature-cache` を同じパスに指定すると、2 回目以降はバックボーンの再推論を省略できます。
 
 重みが読めることを確かめます。
 
@@ -137,7 +144,7 @@ kev calibrate --weights run_qwen/model.safetensors --config configs/preset_qwen3
 kev eval --weights run_qwen/model.safetensors --config configs/preset_qwen3_0.6b.yaml --data-dir data --feature-cache cache/qwen_features.npz --budget 500 --backend mlx
 ```
 
-`preset_qwen3_0.6b.yaml` は `backbone.kind: auto` なので、Mac では MLX のネイティブバックボーンが選ばれます。`--backend mlx` を明示すると、どの環境でも MLX を使います。
+`preset_qwen3_0.6b.yaml` は `backbone.kind: auto` なので、`[mlx,server]` を入れた Mac では MLX のネイティブバックボーンが選ばれます。`--backend mlx` は MLX を入れた環境でのみ使えます。
 
 ## NVIDIA GPU で学習する
 
@@ -192,15 +199,18 @@ serve_config_path.write_text(
 )
 ```
 
-`serve_default.yaml`（ヒューリスティック用）や `serve_qwen3_0.6b.yaml`（公式プリセット用）は、学習した重みには使わないでください。バックボーンの指定が学習時と一致せず、読み込みに失敗します。
+学習した重みには、`serve_default.yaml` と `serve_qwen3_0.6b.yaml` を使わないでください。挙動が違います。
+
+- `serve_default.yaml`: ヒューリスティック / ダミー用です。実モデルの重みは、バックボーンの次元が合わず**読み込みエラー**になります。
+- `serve_qwen3_0.6b.yaml`: 読み込みは通りますが、`backbone.max_tokens`（128）と `adapter.rope_theta`（10000）が学習用プリセット（256 / 1000000）と違うため、**結果が黙って変わります**。
 
 ### CLI で配信する
 
 ```bash
-kev serve --config run/serve_config.yaml --weights run/model.safetensors --backend mlx --mode shadow --port 8081
+kev serve --config run/serve_config.yaml --weights run/model.safetensors --backend auto --mode shadow --port 8081
 ```
 
-バックグラウンドで動かすときは `kev up` を使います。
+バックグラウンドで動かすときは `kev up` を使います。`serve_config.yaml` の `backend: auto` が選ばれるので、`--backend` は省略できます。
 
 ```bash
 kev up --weights run/model.safetensors --config run/serve_config.yaml --mode shadow
@@ -208,33 +218,43 @@ kev status
 kev down
 ```
 
-`--backend` は Mac なら `mlx`、NVIDIA GPU / CPU なら `torch` を指定します。
-
 ### GUI で取り込む
 
 `kev gui` の **モデル** タブで **＋ Colab 等からモデルを取り込む** を開き、`model.safetensors` と `model.head_meta.json` を選びます。学習テンプレートには、学習で使った YAML と同じものを割り当ててください。取り込み後は **使う** で推論に切り替えられます。
 
 手順の詳細は [GUI チュートリアル 8 章](tutorial/gui.ja.md#8-モデルmodels) を参照してください。
 
+`kev train` は既定で最良の重みを `model.safetensors` に戻す（`restore_best`）ので、通常は `model.safetensors` をそのまま使えます。`best.safetensors` を使いたい場合は、先にそのファイルに対して `kev calibrate --weights best.safetensors ...` を実行してください。`best.safetensors` と `model.head_meta.json` を組にすると SHA-256 が合わずにエラーになります。
+
 ## 公式プリセットと比べる
 
-学習した重みの良し悪しは、公式プリセットと同じデータ・同じトークン予算で `kev eval` を実行して比べます。まず公式プリセットを取得します。
+学習した重みの良し悪しは、公式プリセットと同じデータ・同じ split・同じトークン予算で `kev eval` を実行して比べます。評価には、学習と較正に使っていないデータを使ってください。コーパスの split には `test` があるので `--eval-split test` を勧めます。
+
+自分の重みは、**学習に使った YAML**（例: `configs/preset_qwen3_0.6b.yaml`）で評価します。公式プリセットは、プリセットの `model.head_meta.json` から作った **専用の YAML** で評価します。まず公式プリセットを取得します。
 
 ```bash
 kev pull qwen3-0.6b
 ```
 
-プリセットの `model.head_meta.json` から評価用の設定を作ります（パスは `kev pull` が表示する値に合わせてください）。
+公式プリセット用の YAML は、`head_meta.json` に加えて、`commandkev.presets` のプリセット定義から `max_tokens`（128）・`truncation_strategy`・`micro_batch_size` を入れます。省くと `max_tokens` が 256 になり、公式プリセットの学習時と条件が変わります。
 
+<!-- training-eval-preset -->
 ```python
 import json
+import os
 from pathlib import Path
 
 import yaml
 
 from commandkev.config import TrainConfig
+from commandkev.presets import PRESET_CATALOG
 
-preset_dir = Path.home() / ".cache" / "commandkev" / "presets" / "commandkev-multilang-v0.1" / "qwen3-0.6b"
+preset_name = os.environ.get("KEV_PRESET", "qwen3-0.6b")
+spec = PRESET_CATALOG[preset_name]
+cache_dir = Path(
+    os.environ.get("KEV_PRESET_CACHE", str(Path.home() / ".cache" / "commandkev" / "presets"))
+)
+preset_dir = Path(os.environ.get("KEV_PRESET_DIR", str(cache_dir / spec.full_id)))
 meta = json.loads((preset_dir / "model.head_meta.json").read_text(encoding="utf-8"))
 cfg = TrainConfig.model_validate(
     {
@@ -242,6 +262,9 @@ cfg = TrainConfig.model_validate(
             "kind": "auto",
             "backbone_id": meta["backbone_id"],
             "hidden_size": meta["backbone_hidden_size"],
+            "max_tokens": spec.max_tokens,
+            "truncation_strategy": spec.truncation_strategy,
+            "micro_batch_size": spec.micro_batch_size,
         },
         "adapter": meta["adapter_config"],
         "heads": meta["heads"],
@@ -252,12 +275,14 @@ Path("eval_preset.yaml").write_text(
 )
 ```
 
-同じ `--config eval_preset.yaml`・同じ `--data-dir`・同じ `--budget 500` で、2 つの重みを評価します。
+同じ `--data-dir`・同じ `--eval-split`・同じ `--budget 500` で、2 つの重みを評価します。
 
 ```bash
-kev eval --weights run_qwen/model.safetensors --config eval_preset.yaml --data-dir data --budget 500 --backend torch --result-json trained_eval.json
-kev eval --weights ~/.cache/commandkev/presets/commandkev-multilang-v0.1/qwen3-0.6b/model.safetensors --config eval_preset.yaml --data-dir data --budget 500 --backend torch --result-json preset_eval.json
+kev eval --weights run_qwen/model.safetensors --config configs/preset_qwen3_0.6b.yaml --data-dir data --budget 500 --backend auto --result-json trained_eval.json
+kev eval --weights ~/.cache/commandkev/presets/commandkev-multilang-v0.1/qwen3-0.6b/model.safetensors --config eval_preset.yaml --data-dir data --budget 500 --backend auto --result-json preset_eval.json
 ```
+
+コーパスで比べるときは、両方に `--data-dir workspace/datasets/corpus_400/repo_stratified_task_split --eval-split test` を指定します。`COMMANDKEV_CACHE_DIR` を変えている場合は、公式プリセットの `--weights` を `kev pull` が表示する `weights_path` に置き換えてください。2 つの YAML は `backbone.max_tokens` が違うため、`--feature-cache` は共有しないでください。
 
 `recall_at_budget` は 1 に近いほど、`span_ece` と `guard_fpr` は 0 に近いほど、`guard_f1` は 1 に近いほど良い値です。合成データの値はパイプラインが動くことの確認用で、モデルの実力の比較には使えません。自分のトレースや公開コーパスで比べてください。
 
@@ -267,7 +292,7 @@ kev eval --weights ~/.cache/commandkev/presets/commandkev-multilang-v0.1/qwen3-0
 | :--- | :--- |
 | 合成データ + `train_default.yaml` | 数秒（ダウンロード不要） |
 | Mac（MLX）+ `preset_qwen3_0.6b.yaml` | バックボーンの初回ダウンロード（約 1.2 GB）のあと、データ量と epochs に比例。メモリはバックボーン約 1.2 GB + アダプター数 MB |
-| NVIDIA GPU + `preset_qwen3_0.6b.yaml` | GPU メモリは T4 15 GB 級で足りる目安。`micro_batch_size` はプリセットの値から始める |
+| NVIDIA GPU + `preset_qwen3_0.6b.yaml` | GPU メモリは T4 15 GB 級で足りる目安。`backbone.micro_batch_size` はプリセットの値から始める |
 | NVIDIA GPU + `preset_qwen3.5_4b.yaml` | より大きな GPU メモリが必要。T4 では `backbone.micro_batch_size: 4` の目安 |
 | Google Colab | [Colab 学習ガイド](colab_training.ja.md) の GPU 別表を参照 |
 
@@ -276,6 +301,6 @@ kev eval --weights ~/.cache/commandkev/presets/commandkev-multilang-v0.1/qwen3-0
 ## 注意
 
 - 重みとデータセットはコミットしないでください。`.safetensors` / `.npz` / `.jsonl` は `.gitignore` の対象です。
-- 配信・取り込みに使うのは、`kev calibrate` が終わった後の `model.safetensors` と `model.head_meta.json` の組です。`best.safetensors` と組み合わせると SHA-256 が合わずにエラーになります。
+- 配信・取り込みに使うのは、`kev calibrate` が終わった後の `model.safetensors` と `model.head_meta.json` の組です。
 - Colab と手元で学習・配信するときは、CommandKev の版をそろえてください。重みのメタデータの形式（`schema_version`）が違うと読み込めません。
 - 学習用の YAML は **学習テンプレート**、`kev pull` で取得するモデルは **公式プリセット** と呼び分けています。
