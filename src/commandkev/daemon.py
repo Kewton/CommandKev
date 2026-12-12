@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import shlex
@@ -130,10 +131,18 @@ def _base_url(host: str, port: int) -> str:
 
 
 def _http_get_json(url: str) -> dict[str, Any] | None:
+    # Loopback probes must not be routed through HTTP(S)_PROXY, matching `kev doctor`.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url, timeout=PROBE_TIMEOUT) as response:
+        with opener.open(url, timeout=PROBE_TIMEOUT) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+    except (
+        http.client.HTTPException,
+        urllib.error.URLError,
+        OSError,
+        TimeoutError,
+        ValueError,
+    ):
         return None
     return payload if isinstance(payload, dict) else None
 
