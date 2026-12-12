@@ -91,12 +91,26 @@ kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key ta
 kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100
 ```
 
-`kev corpus build` は、`--out-dir` の下に `repo_stratified_task_split/` と `unseen_repo_split/` を作ります。学習の `--data-dir` には **split のフォルダ** を渡してください。
+`kev corpus build` は、`--out-dir` の下に `repo_stratified_task_split/` と `unseen_repo_split/` を作ります。学習の `--data-dir` には **split のフォルダ** を渡してください。`--data-dir workspace/datasets/corpus_400` のように親フォルダを渡すと、学習はエラーにならず、0 件のデータで「成功」してしまいます。`--data-dir workspace/datasets/corpus_400/repo_stratified_task_split` のように、必ず split のフォルダを指定してください。評価では `--eval-split test` を使えます。
 
 - `repo_stratified_task_split/`: タスク単位で train / val / test に分割
 - `unseen_repo_split/`: リポジトリ単位で分割（val / test は学習で見ていないリポジトリ）
 
-`--data-dir workspace/datasets/corpus_400` のように親フォルダを渡すと、学習はエラーにならず、0 件のデータで「成功」してしまいます。`--data-dir workspace/datasets/corpus_400/repo_stratified_task_split` のように、必ず split のフォルダを指定してください。評価では `--eval-split test` を使えます。
+ベンチマークとの汚染を防ぐため、評価に使うタスク ID を除外します。`--exclude-tasks-file` は、1 行 1 ID のテキスト（`#` で始まる行はコメント）または JSON（`["id", ...]` / `{"task_ids": [...]}`）を受け付けます。
+
+```bash
+kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+```
+
+除外タスクが混ざっていると `kev corpus build` は `DataContaminationError` で止まります。`kev corpus stats` は `excluded_overlap_count`（重なったタスク数）と `excluded_overlap_zero`（0 なら true）を返すので、0 であることを確かめてください。
+
+`kev extract` にも同じ除外を適用できます。`--exclude-tasks-file` か、`--exclude-task-ids`（カンマ区切り / 繰り返し指定）を使います。
+
+```bash
+kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id --exclude-task-ids swe-1,swe-2
+```
 
 ## 最小の手順（共通）
 
@@ -202,7 +216,7 @@ serve_config_path.write_text(
 学習した重みには、`serve_default.yaml` と `serve_qwen3_0.6b.yaml` を使わないでください。挙動が違います。
 
 - `serve_default.yaml`: ヒューリスティック / ダミー用です。実モデルの重みは、バックボーンの次元が合わず**読み込みエラー**になります。
-- `serve_qwen3_0.6b.yaml`: 読み込みは通りますが、`backbone.max_tokens`（128）と `adapter.rope_theta`（10000）が学習用プリセット（256 / 1000000）と違うため、**結果が黙って変わります**。
+- `serve_qwen3_0.6b.yaml`: 読み込みは通りますが、`backbone.max_tokens`（128）と `adapter.rope_theta`（10000）が学習テンプレート（256 / 1000000）と違うため、**結果が黙って変わります**。
 
 ### CLI で配信する
 
@@ -247,13 +261,11 @@ from pathlib import Path
 import yaml
 
 from commandkev.config import TrainConfig
-from commandkev.presets import PRESET_CATALOG
+from commandkev.presets import PRESET_CATALOG, default_presets_cache_dir
 
 preset_name = os.environ.get("KEV_PRESET", "qwen3-0.6b")
 spec = PRESET_CATALOG[preset_name]
-cache_dir = Path(
-    os.environ.get("KEV_PRESET_CACHE", str(Path.home() / ".cache" / "commandkev" / "presets"))
-)
+cache_dir = Path(os.environ.get("KEV_PRESET_CACHE", str(default_presets_cache_dir())))
 preset_dir = Path(os.environ.get("KEV_PRESET_DIR", str(cache_dir / spec.full_id)))
 meta = json.loads((preset_dir / "model.head_meta.json").read_text(encoding="utf-8"))
 cfg = TrainConfig.model_validate(

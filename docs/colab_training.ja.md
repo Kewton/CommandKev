@@ -221,6 +221,8 @@ serve_config_path.write_text(
 )
 ```
 
+別の学習テンプレートで学習した場合は、`KEV_TRAIN_CONFIG` をその YAML 名に合わせてください（既定は `preset_qwen3_0.6b.yaml`）。
+
 持ち帰るファイルを zip にまとめます（Python セル）。`serve_config.yaml` を含め、存在すれば `train_log.jsonl`・`eval.json`・`calibration.json` も入れます。
 
 <!-- colab-package-weights -->
@@ -264,6 +266,8 @@ from google.colab import files
 files.download(str(zip_path))
 ```
 
+手元では、ダウンロードした zip を展開してから `kev up` を使ってください。
+
 ## 8. 手元で使う
 
 ### GUI で取り込む
@@ -286,7 +290,7 @@ kev serve --config serve_config.yaml --weights model.safetensors --mode shadow -
 
 Mac では MLX、NVIDIA GPU / CPU では PyTorch が選ばれます。バックボーンは初回利用時に Hugging Face から自動で取得されます。
 
-手元に保存済みのバックボーンを使う場合は、設定 YAML で `backbone.backbone_id` を学習時と完全に一致させたまま、`backbone.model_path` にローカルディレクトリを指定してください（例: `backbone_id: "Qwen/Qwen3-0.6B-Base"`、`model_path: "~/models/Qwen3-0.6B-Base"`）。`backbone_id` が違うと `WeightCompatibilityError` になります。
+手元に保存済みのバックボーンを使う場合は、設定 YAML で `backbone.backbone_id` を学習時と完全に一致させたまま、`backbone.model_path` にローカルディレクトリを指定してください（例: `backbone_id: "Qwen/Qwen3-0.6B-Base"`、`model_path: "/path/to/models/Qwen3-0.6B-Base"`）。`~` は展開されないため、絶対パスを書きます。`backbone_id` が違うと `WeightCompatibilityError` になります。
 
 学習した重みには、`serve_default.yaml` と `serve_qwen3_0.6b.yaml` を使わないでください。`serve_default.yaml` は実モデルの重みで読み込みエラーになり、`serve_qwen3_0.6b.yaml` は `backbone.max_tokens`（128）と `adapter.rope_theta`（10000）が学習時（256 / 1000000）と違うため、結果が黙って変わります。
 

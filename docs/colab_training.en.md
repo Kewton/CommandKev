@@ -1,6 +1,6 @@
 # Train on Google Colab
 
-[日本語](colab_training.ja.md)・[Train a model (Mac / NVIDIA GPU)](training.en.md)
+[日本語](colab_training.ja.md) | [Train a model (Mac / NVIDIA GPU)](training.en.md)
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Kewton/CommandKev/blob/main/notebooks/colab_quickstart.ipynb)
 
@@ -221,6 +221,8 @@ serve_config_path.write_text(
 )
 ```
 
+If you trained with a different training template, set `KEV_TRAIN_CONFIG` to that YAML name (the default is `preset_qwen3_0.6b.yaml`).
+
 Package the files into a zip (Python cell). Include `serve_config.yaml`, plus `train_log.jsonl`, `eval.json` and `calibration.json` when they exist.
 
 <!-- colab-package-weights -->
@@ -264,6 +266,8 @@ from google.colab import files
 files.download(str(zip_path))
 ```
 
+On the local machine, unzip the downloaded file before using `kev up`.
+
 ## 8. Use it locally
 
 ### Import in the GUI
@@ -286,7 +290,7 @@ kev serve --config serve_config.yaml --weights model.safetensors --mode shadow -
 
 Mac selects MLX and an NVIDIA GPU / CPU selects PyTorch. The backbone is fetched automatically from Hugging Face on first use.
 
-To use a backbone stored locally, keep `backbone.backbone_id` identical to training and point `backbone.model_path` at the local directory (for example `backbone_id: "Qwen/Qwen3-0.6B-Base"`, `model_path: "~/models/Qwen3-0.6B-Base"`). A different `backbone_id` raises `WeightCompatibilityError`.
+To use a backbone stored locally, keep `backbone.backbone_id` identical to training and point `backbone.model_path` at the local directory (for example `backbone_id: "Qwen/Qwen3-0.6B-Base"`, `model_path: "/path/to/models/Qwen3-0.6B-Base"`). `~` is not expanded, so use an absolute path. A different `backbone_id` raises `WeightCompatibilityError`.
 
 Do not use `serve_default.yaml` or `serve_qwen3_0.6b.yaml` with trained weights. `serve_default.yaml` fails to load real-model weights, and `serve_qwen3_0.6b.yaml` loads but silently changes results because `backbone.max_tokens` (128) and `adapter.rope_theta` (10000) differ from training (256 / 1000000).
 

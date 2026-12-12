@@ -194,7 +194,7 @@ kev bench --weights /tmp/kev_ckpt/model.safetensors --num-runs 3 --num-spans 8 -
 1. Prepare training data and put it on Google Drive (create it locally and upload it, or run `kev extract` / `kev corpus build` inside Colab). If you build a corpus, train on its `repo_stratified_task_split/` directory, not the parent folder.
 2. Install CommandKev in Colab with `commandkev[train]`; Colab's CUDA PyTorch is reused and `server` is not needed.
 3. Run `kev train` → `kev calibrate` → (optionally) `kev eval`, saving the run to Drive.
-4. Download the `model.safetensors` and `model.head_meta.json` produced after calibration.
+4. Download the `model.safetensors` and `model.head_meta.json` produced after calibration, plus the generated `serve_config.yaml` used by `kev up --config` in step 5.
 5. Use them locally: **+ Import weights (Colab etc.)** in `kev gui`, or `kev up --weights ... --config ...` (`kev serve` works the same way).
 
 Carry back only the small adapter and head weights (a few MB); the local Kev fetches the backbone from Hugging Face. Pair `model.safetensors` with the `model.head_meta.json` written by the same `kev calibrate` run (`best.safetensors` plus `model.head_meta.json` fails the SHA-256 check). Keep Colab and the local install on the same version (`<version>`).

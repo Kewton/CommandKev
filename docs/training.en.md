@@ -91,12 +91,26 @@ kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key ta
 kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100
 ```
 
-`kev corpus build` writes `repo_stratified_task_split/` and `unseen_repo_split/` under `--out-dir`. Pass the **split directory** as the training `--data-dir`.
+`kev corpus build` writes `repo_stratified_task_split/` and `unseen_repo_split/` under `--out-dir`. Pass the **split directory** as the training `--data-dir`. Passing the parent directory, such as `--data-dir workspace/datasets/corpus_400`, does not fail: training succeeds on zero examples. Always pass the split directory, for example `--data-dir workspace/datasets/corpus_400/repo_stratified_task_split`. Evaluation can use `--eval-split test`.
 
 - `repo_stratified_task_split/`: task-level train / val / test split
 - `unseen_repo_split/`: repository-level split (val / test use repositories unseen in training)
 
-Passing the parent directory, such as `--data-dir workspace/datasets/corpus_400`, does not fail: training succeeds on zero examples. Always pass the split directory, for example `--data-dir workspace/datasets/corpus_400/repo_stratified_task_split`. Evaluation can use `--eval-split test`.
+To prevent benchmark contamination, exclude the task IDs used for evaluation. `--exclude-tasks-file` accepts a newline-delimited text file (lines starting with `#` are comments) or JSON (`["id", ...]` / `{"task_ids": [...]}`).
+
+```bash
+kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+```
+
+`kev corpus build` stops with `DataContaminationError` when an excluded task is present. `kev corpus stats` reports `excluded_overlap_count` (number of overlapping tasks) and `excluded_overlap_zero` (true when it is 0), so confirm it is 0.
+
+`kev extract` accepts the same exclusion through `--exclude-tasks-file` or `--exclude-task-ids` (comma-separated / repeatable).
+
+```bash
+kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id --exclude-task-ids swe-1,swe-2
+```
 
 ## Minimal procedure (common)
 
@@ -148,7 +162,7 @@ kev eval --weights run_qwen/model.safetensors --config configs/preset_qwen3_0.6b
 
 ## Train on an NVIDIA GPU
 
-An NVIDIA GPU uses PyTorch (CUDA). Pass `--backend torch` (on Linux, `auto` also selects torch).
+An NVIDIA GPU uses PyTorch (CUDA). Pass `--backend torch` (`auto` also selects torch).
 
 ### GUI
 
@@ -202,7 +216,7 @@ serve_config_path.write_text(
 Do not use `serve_default.yaml` or `serve_qwen3_0.6b.yaml` with trained weights. They behave differently.
 
 - `serve_default.yaml`: for the heuristic / dummy path. Real-model weights fail to **load**, because the backbone dimensions do not match.
-- `serve_qwen3_0.6b.yaml`: loading succeeds, but `backbone.max_tokens` (128) and `adapter.rope_theta` (10000) differ from the training preset (256 / 1000000), so **results change silently**.
+- `serve_qwen3_0.6b.yaml`: loading succeeds, but `backbone.max_tokens` (128) and `adapter.rope_theta` (10000) differ from the training template (256 / 1000000), so **results change silently**.
 
 ### Serve from the CLI
 
@@ -247,13 +261,11 @@ from pathlib import Path
 import yaml
 
 from commandkev.config import TrainConfig
-from commandkev.presets import PRESET_CATALOG
+from commandkev.presets import PRESET_CATALOG, default_presets_cache_dir
 
 preset_name = os.environ.get("KEV_PRESET", "qwen3-0.6b")
 spec = PRESET_CATALOG[preset_name]
-cache_dir = Path(
-    os.environ.get("KEV_PRESET_CACHE", str(Path.home() / ".cache" / "commandkev" / "presets"))
-)
+cache_dir = Path(os.environ.get("KEV_PRESET_CACHE", str(default_presets_cache_dir())))
 preset_dir = Path(os.environ.get("KEV_PRESET_DIR", str(cache_dir / spec.full_id)))
 meta = json.loads((preset_dir / "model.head_meta.json").read_text(encoding="utf-8"))
 cfg = TrainConfig.model_validate(

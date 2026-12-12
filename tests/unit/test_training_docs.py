@@ -235,6 +235,8 @@ def test_trained_weight_commands_use_a_generated_serve_config(path: Path) -> Non
         for line in _logical_lines(block)
         if WEIGHT_COMMAND_RE.match(line)
     ]
+    if path != README:
+        assert commands, f"{path.name} documents no kev serve / kev up --weights command"
     for line in commands:
         for prohibited in PROHIBITED_SERVE_CONFIGS:
             assert prohibited not in line, f"{path.name}: {line}"
