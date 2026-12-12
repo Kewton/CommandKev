@@ -84,6 +84,35 @@ def _error_line(log: str, path: str) -> int:
     raise AssertionError(f"no {path}:LINE reference in log:\n{log}")
 
 
+def _grep_content(grep: str, path: str, line: int) -> str:
+    match = re.search(rf"^{re.escape(path)}:{line}:(.*)$", grep, re.MULTILINE)
+    assert match is not None, (path, line, grep)
+    return match.group(1)
+
+
+def _diff_old_line(diff: str, line_number: int) -> tuple[str, bool]:
+    """Return (content, was_removed) for an old line number inside the first hunk."""
+    old_no: int | None = None
+    for line in diff.splitlines():
+        header = _HUNK_RE.match(line)
+        if header is not None:
+            old_no = int(header.group(1))
+            continue
+        if old_no is None or line.startswith("diff --git"):
+            continue
+        if line.startswith("\\"):
+            continue
+        if line.startswith("-"):
+            if old_no == line_number:
+                return line[1:], True
+            old_no += 1
+        elif line.startswith(" "):
+            if old_no == line_number:
+                return line[1:], False
+            old_no += 1
+    raise AssertionError(f"line {line_number} not found in diff:\n{diff}")
+
+
 class TestSampleGeneration:
     def test_default_samples_match_expected_languages(self) -> None:
         traces = generate_sample_traces()
@@ -158,27 +187,28 @@ class TestSampleGeneration:
                 continue
             log = trace.tool_outputs[0].text
             if "error TS" in log:
-                assert "Test Files" not in log
+                assert "Test Suites" not in log
                 assert "tsc" in trace.actions[0].action
             else:
-                assert "Test Files" in log
-                assert "vitest" in trace.actions[0].action
+                assert "Test Suites" in log
+                assert "jest" in trace.actions[0].action
 
     def test_log_line_order_is_realistic(self) -> None:
         for trace in generate_sample_traces(9):
             log = trace.tool_outputs[0].text
             if trace.language == "python":
-                assert log.index("test session starts") < log.index("collected 9 items")
-                assert log.index("collected 9 items") < log.index("FAILED")
+                assert log.index("test session starts") < log.index("collected 10 items")
+                assert log.index("collected 10 items") < log.index("FAILED")
                 assert log.index("FAILURES") < log.index("short test summary info")
-                assert log.index("short test summary info") < log.index("1 failed, 8 passed")
+                assert log.index("short test summary info") < log.index("1 failed, 9 passed")
             elif trace.language == "typescript":
                 if "error TS" in log:
-                    assert log.index("error TS") < log.index("Found 1 error")
+                    assert log.index("error TS") > 0
+                    assert "Test Suites" not in log
                 else:
-                    assert log.index("RUN  v") < log.index("PASS ")
-                    assert log.index("FAIL ") < log.index("Test Files")
-                    assert log.index("Test Files") < log.index("Tests ")
+                    assert log.index("FAIL ") < log.index("PASS ")
+                    assert log.index("PASS ") < log.index("Test Suites:")
+                    assert log.index("Test Suites:") < log.index("Tests:")
             else:
                 if "error[E" in log:
                     assert log.index("Compiling ") < log.index("error[E")
@@ -190,6 +220,35 @@ class TestSampleGeneration:
                     assert log.index("running 9 tests") < log.index("FAILED")
                     assert log.index("FAILED") < log.index("panicked at")
                     assert log.index("panicked at") < log.index("test result:")
+
+    def test_log_counts_match_summaries(self) -> None:
+        for trace in generate_sample_traces(9):
+            log = trace.tool_outputs[0].text
+            if trace.language == "python":
+                collected = int(re.search(r"collected (\d+) items", log).group(1))
+                passed = len(re.findall(r" PASSED\s+\[\s*\d+%\]$", log, re.MULTILINE))
+                failed = len(re.findall(r" FAILED\s+\[\s*\d+%\]$", log, re.MULTILINE))
+                summary = re.search(r"(\d+) failed, (\d+) passed in", log)
+                assert summary is not None
+                assert (passed, failed) == (int(summary.group(2)), int(summary.group(1)))
+                assert passed + failed == collected
+            elif trace.language == "typescript" and "Test Suites:" in log:
+                suites = re.search(r"Test Suites:\s+(\d+) failed, (\d+) passed, (\d+) total", log)
+                tests = re.search(r"Tests:\s+(\d+) failed, (\d+) passed, (\d+) total", log)
+                assert suites is not None and tests is not None
+                assert len(re.findall(r"^FAIL ", log, re.MULTILINE)) == int(suites.group(1))
+                assert len(re.findall(r"^PASS ", log, re.MULTILINE)) == int(suites.group(2))
+                assert len(re.findall(r"✕ ", log)) == int(tests.group(1))
+                assert len(re.findall(r"✓ ", log)) == int(tests.group(2))
+                assert int(tests.group(1)) + int(tests.group(2)) == int(tests.group(3))
+            elif trace.language == "rust" and "test result:" in log:
+                running = int(re.search(r"running (\d+) tests", log).group(1))
+                passed = len(re.findall(r"^test .+ \.\.\. ok$", log, re.MULTILINE))
+                failed = len(re.findall(r"^test .+ \.\.\. FAILED$", log, re.MULTILINE))
+                summary = re.search(r"test result: FAILED\. (\d+) passed; (\d+) failed", log)
+                assert summary is not None
+                assert (passed, failed) == (int(summary.group(1)), int(summary.group(2)))
+                assert passed + failed == running
 
     def test_diffs_match_hunk_counts_and_language_syntax(self) -> None:
         for trace in generate_sample_traces(9):
@@ -207,8 +266,13 @@ class TestSampleGeneration:
         for trace in generate_sample_traces(9):
             path, new_start, new_count = _diff_path_and_hunk(trace.git_diff)
             line = _error_line(trace.tool_outputs[0].text, path)
-            assert line in _grep_line_numbers(trace.tool_outputs[1].text, path), trace.task_id
+            grep = trace.tool_outputs[1].text
+            assert line in _grep_line_numbers(grep, path), trace.task_id
             assert new_start <= line < new_start + new_count, (trace.task_id, line, new_start)
+            grep_content = _grep_content(grep, path, line)
+            diff_content, removed = _diff_old_line(trace.git_diff, line)
+            assert diff_content == grep_content, (trace.task_id, line)
+            assert removed is True, (trace.task_id, line)
 
 
 class TestExtractionAndTraining:
@@ -243,6 +307,36 @@ class TestExtractionAndTraining:
                 noise_counts[trace.language] += 1
                 assert label == 0.0, (trace.task_id, span.text[:80])
         assert all(count > 0 for count in noise_counts.values()), noise_counts
+
+    def test_positive_spans_do_not_include_unrelated_files(self) -> None:
+        unrelated = {
+            "python": (
+                "tests/test_misc.py",
+                "tests/test_utils.py",
+                "src/metrics.py",
+                "src/banner.py",
+            ),
+            "typescript": (
+                "src/theme.ts",
+                "src/metrics.ts",
+                "src/alpha.test.ts",
+                "src/beta.test.ts",
+                "src/gamma.test.ts",
+                "src/delta.test.ts",
+                "src/epsilon.test.ts",
+            ),
+            "rust": ("src/metrics.rs", "src/banner.rs"),
+        }
+        traces = generate_sample_traces(9)
+        by_task = {trace.task_id: trace for trace in traces}
+        span_examples, _ = extract_from_traces(traces)
+        for example in span_examples:
+            trace = by_task[example.task_id]
+            for span, label in zip(example.spans, example.labels, strict=True):
+                if label != 1.0:
+                    continue
+                for marker in unrelated[trace.language]:
+                    assert marker not in span.text, (trace.task_id, marker, span.text[:160])
 
     def test_guard_four_shapes_have_expected_labels(self) -> None:
         traces = generate_sample_traces(9)
@@ -351,6 +445,16 @@ class TestSampleTracesCli:
         assert json.loads(result_path.read_text(encoding="utf-8")) == summary
         lines = target.read_text(encoding="utf-8").splitlines()
         assert len([line for line in lines if line.strip()]) == 3
+
+    def test_out_without_result_json_prints_summary(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        target = tmp_path / "sample_traces.jsonl"
+        assert cli_main(["sample-traces", "--out", str(target), "--num-tasks", "2"]) == 0
+        summary = json.loads(capsys.readouterr().out)
+        assert summary["records"] == 2
+        assert summary["out"] == str(target)
+        assert len(target.read_text(encoding="utf-8").splitlines()) == 2
 
     def test_json_format_is_a_pretty_array(self, capsys: pytest.CaptureFixture[str]) -> None:
         assert cli_main(["sample-traces", "--format", "json", "--num-tasks", "3"]) == 0

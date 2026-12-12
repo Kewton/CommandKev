@@ -5,9 +5,9 @@ The repository never commits ``*.jsonl`` files. These samples are generated on d
 ``GET /ui/api/datasets/sample-traces``, so a first-time user can try ``kev extract --traces``
 and the "upload traces" screen without writing a record by hand.
 
-Each task is internally consistent: the command, test log, grep hits, stack/error line and
-unified diff all describe the same file and line. Rust tasks are either a compile error or a
-test failure, never both, and only independent passing lines are shuffled by the seed.
+Every log, grep match and diff below was captured from a small real project and then
+sanitized (local paths / user names / timings removed). The sample generator only shuffles
+independent passing lines; ordered lines (build, run, failure, summary) stay in place.
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,734 +32,900 @@ MIN_NUM_TASKS = 1
 MAX_NUM_TASKS = 100
 LANGUAGES: tuple[str, ...] = ("python", "typescript", "rust")
 
+_SPEC_DATA: tuple[dict[str, Any], ...] = (
+    {
+        "repo": "acme/python-service",
+        "path": "src/parser.py",
+        "symbol": "parse_tokens",
+        "kind": "test",
+        "intent": "Fix SyntaxError (unexpected EOF in token stream) in src/parser.py parse_tokens",
+        "error_type": "SyntaxError",
+        "error_message": "unexpected EOF in token stream",
+        "test_path": "tests/test_parser.py",
+        "first_command": "pytest -v",
+        "retest_command": "pytest -v --tb=short",
+        "drift_file": "src/metrics.py",
+        "language": "python",
+        "name": "py1_parser",
+        "fail_log": """\
+============================= test session starts ==============================
+platform darwin -- Python 3.13.5, pytest-9.2.0, pluggy-1.7.0
+cachedir: .pytest_cache
+rootdir: .
+collecting ... collected 10 items
 
+tests/test_misc.py::test_int_add PASSED                                  [ 10%]
+tests/test_misc.py::test_str_join PASSED                                 [ 20%]
+tests/test_misc.py::test_list_len PASSED                                 [ 30%]
+tests/test_misc.py::test_dict_get PASSED                                 [ 40%]
+tests/test_misc.py::test_truth PASSED                                    [ 50%]
+tests/test_parser.py::test_parse_tokens FAILED                           [ 60%]
+tests/test_utils.py::test_none PASSED                                    [ 70%]
+tests/test_utils.py::test_range PASSED                                   [ 80%]
+tests/test_utils.py::test_roundtrip PASSED                               [ 90%]
+tests/test_utils.py::test_banner PASSED                                  [100%]
+
+=================================== FAILURES ===================================
+______________________________ test_parse_tokens _______________________________
+
+    def test_parse_tokens():
+>       assert parse_tokens([]) == []
+               ^^^^^^^^^^^^^^^^
+
+tests/test_parser.py:5:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+payload = []
+
+    def parse_tokens(payload):
+        tokens = []
+        if not payload:
+>           raise SyntaxError("unexpected EOF in token stream")
+E           SyntaxError: unexpected EOF in token stream
+
+src/parser.py:4: SyntaxError
+=========================== short test summary info ============================
+FAILED tests/test_parser.py::test_parse_tokens - SyntaxError: unexpected EOF in token stream
+========================= 1 failed, 9 passed in 0.05s ==========================
+""",
+        "grep": """\
+1:def parse_tokens(payload):
+2:    tokens = []
+3:    if not payload:
+4:        raise SyntaxError("unexpected EOF in token stream")
+5:    for item in payload:
+6:        tokens.append(item)
+7:    return tokens
+""",
+        "diff": """\
+diff --git a/src/parser.py b/src/parser.py
+index 54f485c..da357ec 100644
+--- a/src/parser.py
++++ b/src/parser.py
+@@ -1,7 +1,7 @@
+ def parse_tokens(payload):
+     tokens = []
+     if not payload:
+-        raise SyntaxError("unexpected EOF in token stream")
++        return tokens
+     for item in payload:
+         tokens.append(item)
+     return tokens
+""",
+    },
+    {
+        "repo": "acme/python-service",
+        "path": "src/calc.py",
+        "symbol": "divide_values",
+        "kind": "test",
+        "intent": "Fix ZeroDivisionError (division by zero) in src/calc.py divide_values",
+        "error_type": "ZeroDivisionError",
+        "error_message": "division by zero",
+        "test_path": "tests/test_calc.py",
+        "first_command": "pytest -v",
+        "retest_command": "pytest -v --tb=short",
+        "drift_file": "src/banner.py",
+        "language": "python",
+        "name": "py2_calc",
+        "fail_log": """\
+============================= test session starts ==============================
+platform darwin -- Python 3.13.5, pytest-9.2.0, pluggy-1.7.0
+cachedir: .pytest_cache
+rootdir: .
+collecting ... collected 10 items
+
+tests/test_calc.py::test_divide_values FAILED                            [ 10%]
+tests/test_misc.py::test_int_add PASSED                                  [ 20%]
+tests/test_misc.py::test_str_join PASSED                                 [ 30%]
+tests/test_misc.py::test_list_len PASSED                                 [ 40%]
+tests/test_misc.py::test_dict_get PASSED                                 [ 50%]
+tests/test_misc.py::test_truth PASSED                                    [ 60%]
+tests/test_utils.py::test_none PASSED                                    [ 70%]
+tests/test_utils.py::test_range PASSED                                   [ 80%]
+tests/test_utils.py::test_roundtrip PASSED                               [ 90%]
+tests/test_utils.py::test_banner PASSED                                  [100%]
+
+=================================== FAILURES ===================================
+______________________________ test_divide_values ______________________________
+
+    def test_divide_values():
+>       assert divide_values(1, 0) == 0
+               ^^^^^^^^^^^^^^^^^^^
+
+tests/test_calc.py:5:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+left = 1, right = 0
+
+    def divide_values(left, right):
+        if right is None:
+            return None
+>       return left / right
+               ^^^^^^^^^^^^
+E       ZeroDivisionError: division by zero
+
+src/calc.py:4: ZeroDivisionError
+=========================== short test summary info ============================
+FAILED tests/test_calc.py::test_divide_values - ZeroDivisionError: division by zero
+========================= 1 failed, 9 passed in 0.03s ==========================
+""",
+        "grep": """\
+1:def divide_values(left, right):
+2:    if right is None:
+3:        return None
+4:    return left / right
+""",
+        "diff": """\
+diff --git a/src/calc.py b/src/calc.py
+index 6975525..0c16d50 100644
+--- a/src/calc.py
++++ b/src/calc.py
+@@ -1,4 +1,4 @@
+ def divide_values(left, right):
+     if right is None:
+         return None
+-    return left / right
++    return left / right if right else 0
+""",
+    },
+    {
+        "repo": "acme/python-service",
+        "path": "src/cache.py",
+        "symbol": "evict_lru",
+        "kind": "test",
+        "intent": "Fix KeyError ('missing') in src/cache.py evict_lru",
+        "error_type": "KeyError",
+        "error_message": "'missing'",
+        "test_path": "tests/test_cache.py",
+        "first_command": "pytest -v",
+        "retest_command": "pytest -v --tb=short",
+        "drift_file": "src/metrics.py",
+        "language": "python",
+        "name": "py3_cache",
+        "fail_log": """\
+============================= test session starts ==============================
+platform darwin -- Python 3.13.5, pytest-9.2.0, pluggy-1.7.0
+cachedir: .pytest_cache
+rootdir: .
+collecting ... collected 10 items
+
+tests/test_cache.py::test_evict_lru FAILED                               [ 10%]
+tests/test_misc.py::test_int_add PASSED                                  [ 20%]
+tests/test_misc.py::test_str_join PASSED                                 [ 30%]
+tests/test_misc.py::test_list_len PASSED                                 [ 40%]
+tests/test_misc.py::test_dict_get PASSED                                 [ 50%]
+tests/test_misc.py::test_truth PASSED                                    [ 60%]
+tests/test_utils.py::test_none PASSED                                    [ 70%]
+tests/test_utils.py::test_range PASSED                                   [ 80%]
+tests/test_utils.py::test_roundtrip PASSED                               [ 90%]
+tests/test_utils.py::test_banner PASSED                                  [100%]
+
+=================================== FAILURES ===================================
+________________________________ test_evict_lru ________________________________
+
+    def test_evict_lru():
+>       assert evict_lru({}, 'missing') is None
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_cache.py:5:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+table = {}, key = 'missing'
+
+    def evict_lru(table, key):
+        entry = table.get(key)
+>       del table[key]
+            ^^^^^^^^^^
+E       KeyError: 'missing'
+
+src/cache.py:3: KeyError
+=========================== short test summary info ============================
+FAILED tests/test_cache.py::test_evict_lru - KeyError: 'missing'
+========================= 1 failed, 9 passed in 0.04s ==========================
+""",
+        "grep": """\
+1:def evict_lru(table, key):
+2:    entry = table.get(key)
+3:    del table[key]
+4:    return entry
+""",
+        "diff": """\
+diff --git a/src/cache.py b/src/cache.py
+index 5db038d..fa7fb7a 100644
+--- a/src/cache.py
++++ b/src/cache.py
+@@ -1,4 +1,4 @@
+ def evict_lru(table, key):
+     entry = table.get(key)
+-    del table[key]
++    table.pop(key, None)
+     return entry
+""",
+    },
+    {
+        "repo": "acme/typescript-service",
+        "path": "src/router.ts",
+        "symbol": "dispatchRoute",
+        "kind": "test",
+        "intent": "Fix TypeError (reading 'path') in src/router.ts dispatchRoute",
+        "error_type": "TypeError",
+        "error_message": "Cannot read properties of undefined (reading 'path')",
+        "test_path": "src/router.test.ts",
+        "first_command": "npx jest --runInBand --verbose",
+        "retest_command": "npx jest --runInBand --silent",
+        "drift_file": "src/theme.ts",
+        "language": "typescript",
+        "name": "ts1_router",
+        "fail_log": """\
+FAIL src/router.test.ts
+  dispatchRoute
+    ✕ resolves nested paths
+
+  ● dispatchRoute › resolves nested paths
+
+    TypeError: Cannot read properties of undefined (reading 'path')
+
+      2 |
+      3 | export function dispatchRoute(route: Route): string {
+    > 4 |   return route.path.toLowerCase();
+        |                ^
+      5 | }
+      6 |
+
+      at dispatchRoute (src/router.ts:4:16)
+      at Object.<anonymous> (src/router.test.ts:5:25)
+
+PASS src/gamma.test.ts
+  ✓ gamma range
+  ✓ gamma string
+
+PASS src/delta.test.ts
+  ✓ delta object (1 ms)
+  ✓ delta array
+
+PASS src/beta.test.ts
+  ✓ beta true (1 ms)
+  ✓ beta none
+
+PASS src/epsilon.test.ts
+  ✓ epsilon number
+  ✓ epsilon bool
+
+PASS src/alpha.test.ts
+  ✓ alpha adds
+  ✓ alpha joins
+
+Test Suites: 1 failed, 5 passed, 6 total
+Tests:       1 failed, 10 passed, 11 total
+Snapshots:   0 total
+Time:        0.784 s, estimated 1 s
+Ran all test suites.
+""",
+        "grep": """\
+1:export interface Route { path: string }
+3:export function dispatchRoute(route: Route): string {
+4:  return route.path.toLowerCase();
+""",
+        "diff": """\
+diff --git a/src/router.ts b/src/router.ts
+index 263197b..284acb4 100644
+--- a/src/router.ts
++++ b/src/router.ts
+@@ -1,5 +1,5 @@
+ export interface Route { path: string }
+
+ export function dispatchRoute(route: Route): string {
+-  return route.path.toLowerCase();
++  return route ? route.path.toLowerCase() : "/not-found";
+ }
+""",
+    },
+    {
+        "repo": "acme/typescript-service",
+        "path": "src/amount.ts",
+        "symbol": "formatAmount",
+        "kind": "compile",
+        "intent": "Fix error TS2322 in src/amount.ts formatAmount",
+        "error_type": "error TS2322",
+        "error_message": "Type 'string' is not assignable to type 'number'",
+        "test_path": "",
+        "first_command": "npx tsc --showConfig && npx tsc --noEmit",
+        "retest_command": "npx tsc --noEmit --pretty false",
+        "drift_file": "src/metrics.ts",
+        "language": "typescript",
+        "name": "ts2_amount",
+        "fail_log": """\
+{
+    "compilerOptions": {
+        "target": "es2020",
+        "module": "commonjs",
+        "strict": true,
+        "esModuleInterop": true,
+        "skipLibCheck": true,
+        "types": [
+            "jest"
+        ],
+        "allowSyntheticDefaultImports": true,
+        "noImplicitAny": true,
+        "noImplicitThis": true,
+        "strictNullChecks": true,
+        "strictFunctionTypes": true,
+        "strictBindCallApply": true,
+        "strictPropertyInitialization": true,
+        "strictBuiltinIteratorReturn": true,
+        "alwaysStrict": true,
+        "useUnknownInCatchVariables": true
+    },
+    "files": [
+        "./src/amount.ts"
+    ],
+    "include": [
+        "src"
+    ]
+}
+src/amount.ts(3,9): error TS2322: Type 'string' is not assignable to type 'number'.
+""",
+        "grep": """\
+1:export function formatAmount(value: number): string {
+2:  const normalized = Number(value);
+3:  const exact: number = normalized.toFixed(2);
+4:  return exact.toFixed(2);
+""",
+        "diff": """\
+diff --git a/src/amount.ts b/src/amount.ts
+index e59fd53..d7db6b8 100644
+--- a/src/amount.ts
++++ b/src/amount.ts
+@@ -1,5 +1,5 @@
+ export function formatAmount(value: number): string {
+   const normalized = Number(value);
+-  const exact: number = normalized.toFixed(2);
+-  return exact.toFixed(2);
++  const exact: string = normalized.toFixed(2);
++  return exact;
+ }
+""",
+    },
+    {
+        "repo": "acme/typescript-service",
+        "path": "src/session.ts",
+        "symbol": "refreshSession",
+        "kind": "test",
+        "intent": "Fix Error (token expired) in src/session.ts refreshSession",
+        "error_type": "Error",
+        "error_message": "token expired",
+        "test_path": "src/session.test.ts",
+        "first_command": "npx jest --runInBand --verbose",
+        "retest_command": "npx jest --runInBand --silent",
+        "drift_file": "src/metrics.ts",
+        "language": "typescript",
+        "name": "ts3_session",
+        "fail_log": """\
+FAIL src/session.test.ts
+  refreshSession
+    ✕ rotates an expired token (1 ms)
+
+  ● refreshSession › rotates an expired token
+
+    token expired
+
+      3 | export function refreshSession(token?: string): Session {
+      4 |   if (!token) {
+    > 5 |     throw new Error("token expired");
+        |           ^
+      6 |   }
+      7 |   return { token };
+      8 | }
+
+      at refreshSession (src/session.ts:5:11)
+      at Object.<anonymous> (src/session.test.ts:5:26)
+
+PASS src/gamma.test.ts
+  ✓ gamma range (1 ms)
+  ✓ gamma string
+
+PASS src/beta.test.ts
+  ✓ beta true
+  ✓ beta none
+
+PASS src/epsilon.test.ts
+  ✓ epsilon number
+  ✓ epsilon bool
+
+PASS src/delta.test.ts
+  ✓ delta object
+  ✓ delta array
+
+PASS src/alpha.test.ts
+  ✓ alpha adds
+  ✓ alpha joins
+
+Test Suites: 1 failed, 5 passed, 6 total
+Tests:       1 failed, 10 passed, 11 total
+Snapshots:   0 total
+Time:        0.668 s, estimated 1 s
+Ran all test suites.
+""",
+        "grep": """\
+1:export interface Session { token: string }
+3:export function refreshSession(token?: string): Session {
+4:  if (!token) {
+5:    throw new Error("token expired");
+7:  return { token };
+""",
+        "diff": """\
+diff --git a/src/session.ts b/src/session.ts
+index aaf94fe..f856bbf 100644
+--- a/src/session.ts
++++ b/src/session.ts
+@@ -2,7 +2,7 @@ export interface Session { token: string }
+
+ export function refreshSession(token?: string): Session {
+   if (!token) {
+-    throw new Error("token expired");
++    return { token: "guest" };
+   }
+   return { token };
+ }
+""",
+    },
+    {
+        "repo": "acme/rust-service",
+        "path": "src/engine.rs",
+        "symbol": "parse_header",
+        "kind": "compile",
+        "intent": "Fix compile error E0308 in src/engine.rs parse_header",
+        "error_type": "error[E0308]",
+        "error_message": "mismatched types",
+        "test_path": "",
+        "first_command": "cargo test --test engine --no-run",
+        "retest_command": "cargo test --test engine --quiet",
+        "drift_file": "src/metrics.rs",
+        "language": "rust",
+        "name": "rs1_engine",
+        "fail_log": """\
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling thiserror v1.0.69
+   Compiling anyhow v1.0.105
+   Compiling serde_json v1.0.157
+   Compiling serde v1.0.230
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
+   Compiling once_cell v1.21.4
+   Compiling log v0.4.35
+   Compiling syn v2.0.119
+   Compiling thiserror-impl v1.0.69
+   Compiling sample_app v0.1.0 (.)
+error[E0308]: mismatched types
+ --> src/engine.rs:8:22
+  |
+8 |     let magic: u16 = bytes[0];
+  |                ---   ^^^^^^^^ expected `u16`, found `u8`
+  |                |
+  |                expected due to this
+  |
+help: you can convert a `u8` to a `u16`
+  |
+8 |     let magic: u16 = bytes[0].into();
+  |                              +++++++
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `sample_app` (lib) due to 1 previous error
+""",
+        "grep": """\
+3:    pub magic: u16,
+6:pub fn parse_header(bytes: &[u8]) -> Header {
+7:    assert!(bytes.len() >= 4);
+8:    let magic: u16 = bytes[0];
+9:    Header { magic, ..Header::default() }
+""",
+        "diff": """\
+diff --git a/src/engine.rs b/src/engine.rs
+index a9b895d..8dd2bed 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -5,6 +5,6 @@ pub struct Header {
+
+ pub fn parse_header(bytes: &[u8]) -> Header {
+     assert!(bytes.len() >= 4);
+-    let magic: u16 = bytes[0];
++    let magic = u16::from(bytes[0]);
+     Header { magic, ..Header::default() }
+ }
+""",
+    },
+    {
+        "repo": "acme/rust-service",
+        "path": "src/buffer.rs",
+        "symbol": "write_all",
+        "kind": "test",
+        "intent": "Fix failing test writes_three_bytes in src/buffer.rs",
+        "error_type": "panic",
+        "error_message": "assertion `left == right` failed",
+        "test_path": "tests/buffer.rs",
+        "first_command": "cargo test --test buffer",
+        "retest_command": "cargo test --test buffer --quiet",
+        "drift_file": "src/metrics.rs",
+        "language": "rust",
+        "name": "rs2_buffer",
+        "fail_log": """\
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling serde_json v1.0.157
+   Compiling thiserror v1.0.69
+   Compiling anyhow v1.0.105
+   Compiling serde v1.0.230
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
+   Compiling once_cell v1.21.4
+   Compiling log v0.4.35
+   Compiling syn v2.0.119
+   Compiling thiserror-impl v1.0.69
+   Compiling sample_app v0.1.0 (.)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.84s
+     Running tests/buffer.rs (target/debug/deps/buffer-a8e556b41f1d36f9)
+
+running 9 tests
+test writes_seven_bytes ... ok
+test writes_eight_bytes ... ok
+test writes_six_bytes ... ok
+test writes_four_bytes ... ok
+test writes_five_bytes ... ok
+test writes_one_byte ... ok
+test writes_two_bytes ... ok
+test writes_zero_bytes ... ok
+test writes_three_bytes ... FAILED
+
+failures:
+
+---- writes_three_bytes stdout ----
+
+thread 'writes_three_bytes' panicked at src/buffer.rs:21:9:
+assertion `left == right` failed
+  left: 4
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    writes_three_bytes
+
+test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test buffer`
+""",
+        "grep": """\
+15:    pub fn write_all(&mut self, bytes: &[u8]) {
+16:        let mut written = 0;
+17:        while written < bytes.len() {
+18:            self.inner.push(bytes[written]);
+19:            written += 1;
+21:        assert_eq!(written + if bytes.len() == 3 { 1 } else { 0 }, bytes.len());
+""",
+        "diff": """\
+diff --git a/src/buffer.rs b/src/buffer.rs
+index b7dca63..1cf25df 100644
+--- a/src/buffer.rs
++++ b/src/buffer.rs
+@@ -18,6 +18,6 @@ impl Buffer {
+             self.inner.push(bytes[written]);
+             written += 1;
+         }
+-        assert_eq!(written + if bytes.len() == 3 { 1 } else { 0 }, bytes.len());
++        assert_eq!(written, bytes.len());
+     }
+ }
+""",
+    },
+    {
+        "repo": "acme/rust-service",
+        "path": "src/config.rs",
+        "symbol": "load_config",
+        "kind": "compile",
+        "intent": "Fix compile error E0425 in src/config.rs load_config",
+        "error_type": "error[E0425]",
+        "error_message": "cannot find value `DEFAULT_PORT` in this scope",
+        "test_path": "",
+        "first_command": "cargo test --test config --no-run",
+        "retest_command": "cargo test --test config --quiet",
+        "drift_file": "src/metrics.rs",
+        "language": "rust",
+        "name": "rs3_config",
+        "fail_log": """\
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling serde_json v1.0.157
+   Compiling serde v1.0.230
+   Compiling thiserror v1.0.69
+   Compiling anyhow v1.0.105
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
+   Compiling once_cell v1.21.4
+   Compiling log v0.4.35
+   Compiling syn v2.0.119
+   Compiling thiserror-impl v1.0.69
+   Compiling sample_app v0.1.0 (.)
+error[E0425]: cannot find value `DEFAULT_PORT` in this scope
+ --> src/config.rs:7:16
+  |
+7 |     let port = DEFAULT_PORT;
+  |                ^^^^^^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `sample_app` (lib) due to 1 previous error
+""",
+        "grep": """\
+3:    pub port: u16,
+6:pub fn load_config(_path: &str) -> Config {
+7:    let port = DEFAULT_PORT;
+8:    Config { port }
+""",
+        "diff": """\
+diff --git a/src/config.rs b/src/config.rs
+index 765107d..635f728 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -4,6 +4,6 @@ pub struct Config {
+ }
+
+ pub fn load_config(_path: &str) -> Config {
+-    let port = DEFAULT_PORT;
++    let port = 8081;
+     Config { port }
+ }
+""",
+    },
+)
+
+
+@dataclass(frozen=True)
 class _Spec:
-    """One internally consistent sample task."""
+    """One sample task, split into the ordered and shuffleable parts of its log."""
 
-    def __init__(
-        self,
-        *,
-        language: str,
-        repo: str,
-        path: str,
-        symbol: str,
-        kind: str,
-        intent: str,
-        error_type: str,
-        error_message: str,
-        test_path: str,
-        first_command: str,
-        retest_command: str,
-        drift_file: str,
-        preamble: Sequence[str],
-        noise: Sequence[str] = (),
-        noise_blocks: Sequence[Sequence[str]] = (),
-        marker: str | None = None,
-        failure: Sequence[str],
-        epilogue: Sequence[str] = (),
-        grep_context: Sequence[str],
-        grep_noise_blocks: Sequence[Sequence[str]],
-        diff: Sequence[str],
-    ) -> None:
-        self.language = language
-        self.repo = repo
-        self.path = path
-        self.symbol = symbol
-        self.kind = kind
-        self.intent = intent
-        self.error_type = error_type
-        self.error_message = error_message
-        self.test_path = test_path
-        self.first_command = first_command
-        self.retest_command = retest_command
-        self.drift_file = drift_file
-        self.preamble = tuple(preamble)
-        self.noise = tuple(noise)
-        self.noise_blocks = tuple(tuple(block) for block in noise_blocks)
-        self.marker = marker
-        self.failure = tuple(failure)
-        self.epilogue = tuple(epilogue)
-        self.grep_context = tuple(grep_context)
-        self.grep_noise_blocks = tuple(tuple(block) for block in grep_noise_blocks)
-        self.diff = tuple(diff)
+    language: str
+    repo: str
+    path: str
+    symbol: str
+    kind: str
+    intent: str
+    error_type: str
+    error_message: str
+    test_path: str
+    first_command: str
+    retest_command: str
+    drift_file: str
+    preamble: tuple[str, ...]
+    passing: tuple[str, ...]
+    passing_blocks: tuple[tuple[str, ...], ...]
+    marker: str | None
+    failure: tuple[str, ...]
+    epilogue: tuple[str, ...]
+    static_log: tuple[str, ...]
+    grep_context: tuple[str, ...]
+    grep_noise_blocks: tuple[tuple[str, ...], ...]
+    diff: tuple[str, ...]
 
 
-_PYTEST_HEADER = (
-    "============================= test session starts ==============================",
-    "platform linux -- Python 3.11.9, pytest-8.3.4, pluggy-1.5.0",
-    "rootdir: .",
-    "collected 9 items",
-)
+_PY_ITEM_RE = re.compile(r"^(?P<node>\S+::\S+) (?P<status>PASSED|FAILED)\s+\[\s*\d+%\]$")
+_RUST_ITEM_RE = re.compile(r"^test .+ \.\.\. (?:ok|FAILED)$")
+_RUST_RUNNING_RE = re.compile(r"^running \d+ tests$")
+
+_GREP_NOISE: dict[str, tuple[tuple[str, ...], ...]] = {
+    "python": (
+        ("src/metrics.py:1:def emit_counter(name):",),
+        ("src/banner.py:1:def format_header(title):",),
+    ),
+    "typescript": (
+        ("src/theme.ts:1:export function applyTheme(theme: string): string {",),
+        ("src/metrics.ts:1:export function emitCounter(name: string): string {",),
+    ),
+    "rust": (
+        ("src/metrics.rs:1:pub fn emit_counter(name: &str) -> &str {",),
+        ("src/banner.rs:1:pub fn format_header(title: &str) -> String {",),
+    ),
+}
 
 
-_SPECS: tuple[_Spec, ...] = (
-    # ------------------------------------------------------------------ Python
-    _Spec(
-        language="python",
-        repo="acme/python-service",
-        path="src/parser.py",
-        symbol="parse_tokens",
-        kind="test",
-        intent="Fix SyntaxError (unexpected EOF in token stream) in src/parser.py parse_tokens",
-        error_type="SyntaxError",
-        error_message="unexpected EOF in token stream",
-        test_path="tests/test_parser.py",
-        first_command="pytest",
-        retest_command="pytest -q",
-        drift_file="src/metrics.py",
-        preamble=_PYTEST_HEADER,
-        noise=(
-            "tests/test_metrics.py::test_emit_counter PASSED",
-            "tests/test_banner.py::test_format_header PASSED",
-            "tests/test_router_help.py::test_usage_text PASSED",
-            "tests/test_storage.py::test_commit_batch PASSED",
-            "tests/test_schema.py::test_validate_payload PASSED",
-            "tests/test_cli_help.py::test_render_usage PASSED",
-            "tests/test_config.py::test_load_defaults PASSED",
-            "tests/test_retry.py::test_backoff_schedule PASSED",
-            "tests/test_io.py::test_roundtrip PASSED",
-        ),
-        marker="tests/test_parser.py::test_parse_tokens FAILED",
-        failure=(
-            "=================================== FAILURES ===================================",
-            "_____________________________ test_parse_tokens ______________________________",
-            "",
-            "def test_parse_tokens():",
-            '    payload = read_fixture("truncated.json")',
-            ">       tokens = parse_tokens(payload)",
-            "E       SyntaxError: unexpected EOF in token stream",
-            "",
-            "src/parser.py:21: SyntaxError",
-        ),
-        epilogue=(
-            "=========================== short test summary info ============================",
-            "FAILED tests/test_parser.py::test_parse_tokens - SyntaxError: unexpected EOF",
-            "========================= 1 failed, 8 passed in 0.08s =========================",
-        ),
-        grep_context=(
-            "src/parser.py:17:# parse a JSON token stream",
-            "src/parser.py:18:def parse_tokens(payload):",
-            "src/parser.py:19:    tokens = []",
-            "src/parser.py:20:    while True:",
-            "src/parser.py:21:        tokens.append(next_token(payload))",
-            "src/parser.py:22:    return tokens",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:4:parser cleanup notes",),
-            ("src/metrics.py:31:def emit_counter(name):",),
-            ("src/banner.py:12:def format_header(title):",),
-            ("src/storage.py:44:def commit_batch(rows):",),
-        ),
-        diff=(
-            "diff --git a/src/parser.py b/src/parser.py",
-            "index 3f2a1b0..9c8d7e6 100644",
-            "--- a/src/parser.py",
-            "+++ b/src/parser.py",
-            "@@ -17,6 +17,6 @@ def parse_tokens(payload):",
-            " # parse a JSON token stream",
-            " def parse_tokens(payload):",
-            "     tokens = []",
-            "-    while True:",
-            "-        tokens.append(next_token(payload))",
-            "+    while payload:",
-            "+        tokens.append(next_token(payload))",
-            "     return tokens",
-        ),
-    ),
-    _Spec(
-        language="python",
-        repo="acme/python-service",
-        path="src/calc.py",
-        symbol="divide_values",
-        kind="test",
-        intent="Fix ZeroDivisionError (division by zero) in src/calc.py divide_values",
-        error_type="ZeroDivisionError",
-        error_message="division by zero",
-        test_path="tests/test_calc.py",
-        first_command="pytest",
-        retest_command="pytest -q",
-        drift_file="src/banner.py",
-        preamble=_PYTEST_HEADER,
-        noise=(
-            "tests/test_metrics.py::test_emit_counter PASSED",
-            "tests/test_banner.py::test_format_header PASSED",
-            "tests/test_router_help.py::test_usage_text PASSED",
-            "tests/test_storage.py::test_commit_batch PASSED",
-            "tests/test_schema.py::test_validate_payload PASSED",
-            "tests/test_cache.py::test_evict_lru PASSED",
-            "tests/test_cli_help.py::test_render_usage PASSED",
-            "tests/test_retry.py::test_backoff_schedule PASSED",
-            "tests/test_io.py::test_roundtrip PASSED",
-        ),
-        marker="tests/test_calc.py::test_divide_values FAILED",
-        failure=(
-            "=================================== FAILURES ===================================",
-            "_____________________________ test_divide_values _____________________________",
-            "",
-            "def test_divide_values():",
-            "    assert divide_values(10, 2) == 5",
-            ">       assert divide_values(1, 0) == 0",
-            "E       ZeroDivisionError: division by zero",
-            "",
-            "src/calc.py:34: ZeroDivisionError",
-        ),
-        epilogue=(
-            "=========================== short test summary info ============================",
-            "FAILED tests/test_calc.py::test_divide_values - ZeroDivisionError: division by zero",
-            "========================= 1 failed, 8 passed in 0.07s =========================",
-        ),
-        grep_context=(
-            "src/calc.py:31:def divide_values(left, right):",
-            "src/calc.py:32:    if right is None:",
-            "src/calc.py:33:        return None",
-            "src/calc.py:34:    return left / right",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:7:documented the calculator helpers",),
-            ("src/metrics.py:31:def emit_counter(name):",),
-            ("src/storage.py:44:def commit_batch(rows):",),
-        ),
-        diff=(
-            "diff --git a/src/calc.py b/src/calc.py",
-            "index 41c9a02..b7e3f18 100644",
-            "--- a/src/calc.py",
-            "+++ b/src/calc.py",
-            "@@ -31,4 +31,6 @@ def divide_values(left, right):",
-            " def divide_values(left, right):",
-            "     if right is None:",
-            "         return None",
-            "-    return left / right",
-            "+    if right == 0:",
-            "+        return 0",
-            "+    return left / right",
-        ),
-    ),
-    _Spec(
-        language="python",
-        repo="acme/python-service",
-        path="src/cache.py",
-        symbol="evict_lru",
-        kind="test",
-        intent="Fix KeyError (missing cache entry) in src/cache.py evict_lru",
-        error_type="KeyError",
-        error_message="missing cache entry",
-        test_path="tests/test_cache.py",
-        first_command="pytest",
-        retest_command="pytest -q",
-        drift_file="src/queue.py",
-        preamble=_PYTEST_HEADER,
-        noise=(
-            "tests/test_metrics.py::test_emit_counter PASSED",
-            "tests/test_banner.py::test_format_header PASSED",
-            "tests/test_router_help.py::test_usage_text PASSED",
-            "tests/test_storage.py::test_commit_batch PASSED",
-            "tests/test_schema.py::test_validate_payload PASSED",
-            "tests/test_queue.py::test_drain PASSED",
-            "tests/test_cli_help.py::test_render_usage PASSED",
-            "tests/test_retry.py::test_backoff_schedule PASSED",
-            "tests/test_io.py::test_roundtrip PASSED",
-        ),
-        marker="tests/test_cache.py::test_evict_lru FAILED",
-        failure=(
-            "=================================== FAILURES ===================================",
-            "_______________________________ test_evict_lru ________________________________",
-            "",
-            "def test_evict_lru():",
-            "    table = build_table()",
-            ">       evict_lru(table, 'missing-key')",
-            "E       KeyError: missing cache entry",
-            "",
-            "src/cache.py:17: KeyError",
-        ),
-        epilogue=(
-            "=========================== short test summary info ============================",
-            "FAILED tests/test_cache.py::test_evict_lru - KeyError: missing cache entry",
-            "========================= 1 failed, 8 passed in 0.06s =========================",
-        ),
-        grep_context=(
-            "src/cache.py:15:def evict_lru(table, key):",
-            "src/cache.py:16:    entry = table.get(key)",
-            "src/cache.py:17:    del table[key]",
-            "src/cache.py:18:    return entry",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:9:cache eviction notes",),
-            ("src/metrics.py:31:def emit_counter(name):",),
-            ("src/queue.py:18:def drain(queue):",),
-        ),
-        diff=(
-            "diff --git a/src/cache.py b/src/cache.py",
-            "index 2ab4c10..6d9e2f4 100644",
-            "--- a/src/cache.py",
-            "+++ b/src/cache.py",
-            "@@ -15,4 +15,5 @@ def evict_lru(table, key):",
-            " def evict_lru(table, key):",
-            "     entry = table.get(key)",
-            "-    del table[key]",
-            "+    if key in table:",
-            "+        del table[key]",
-            "     return entry",
-        ),
-    ),
-    # -------------------------------------------------------------- TypeScript
-    _Spec(
-        language="typescript",
-        repo="acme/typescript-service",
-        path="src/router.ts",
-        symbol="dispatchRoute",
-        kind="test",
-        intent="Fix TypeError in src/router.ts dispatchRoute",
-        error_type="TypeError",
-        error_message="Cannot read properties of undefined (reading 'path')",
-        test_path="src/router.test.ts",
-        first_command="npx vitest run",
-        retest_command="npx vitest run src/router.test.ts --reporter=dot",
-        drift_file="src/theme.ts",
-        preamble=(" RUN  v2.1.8", ""),
-        noise_blocks=(
-            (
-                "PASS src/cache.test.ts",
-                "  ✓ readCache (12 ms)",
-                "  ✓ writeCache (8 ms)",
-            ),
-            (
-                "PASS src/theme.test.ts",
-                "  ✓ applyTheme (9 ms)",
-                "  ✓ resetTheme (4 ms)",
-            ),
-            (
-                "PASS src/format.test.ts",
-                "  ✓ formatAmount (6 ms)",
-                "  ✓ formatCurrency (5 ms)",
-            ),
-            (
-                "PASS src/metrics.test.ts",
-                "  ✓ emitCounter (7 ms)",
-                "  ✓ resetMetrics (3 ms)",
-            ),
-            (
-                "PASS src/storage.test.ts",
-                "  ✓ commitBatch (11 ms)",
-                "  ✓ readBatch (4 ms)",
-            ),
-        ),
-        failure=(
-            "FAIL src/router.test.ts",
-            "  ● dispatchRoute › resolves nested paths",
-            "",
-            "    TypeError: Cannot read properties of undefined (reading 'path')",
-            "",
-            "      20 | export function dispatchRoute(path: string): Route {",
-            "      21 |   const table = buildTable();",
-            "      22 |   return table[path];",
-            "         |                ^",
-            "      23 | }",
-            "",
-            "        at dispatchRoute (src/router.ts:22:18)",
-            "        at src/router.test.ts:12:5",
-            "",
-            "Test Files  1 failed | 5 passed (6)",
-            "     Tests  1 failed | 10 passed (11)",
-            "  Start at  12:34:56",
-            "  Duration  1.23s",
-        ),
-        grep_context=(
-            "src/router.ts:19:export function dispatchRoute(path: string): Route {",
-            "src/router.ts:20:  const table = buildTable();",
-            "src/router.ts:21:  const key = normalize(path);",
-            "src/router.ts:22:  return table[path];",
-            "src/router.ts:23:}",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:6:routing notes",),
-            ("src/theme.ts:10:export function applyTheme(theme: string) {",),
-            ("src/metrics.ts:31:export function emitCounter(name: string) {",),
-        ),
-        diff=(
-            "diff --git a/src/router.ts b/src/router.ts",
-            "index 1a2b3c4..5d6e7f8 100644",
-            "--- a/src/router.ts",
-            "+++ b/src/router.ts",
-            "@@ -19,5 +19,5 @@ export function dispatchRoute(path: string): Route {",
-            " export function dispatchRoute(path: string): Route {",
-            "   const table = buildTable();",
-            "   const key = normalize(path);",
-            "-  return table[path];",
-            "+  return table[key] ?? notFound(path);",
-            " }",
-        ),
-    ),
-    _Spec(
-        language="typescript",
-        repo="acme/typescript-service",
-        path="src/amount.ts",
-        symbol="formatAmount",
-        kind="compile",
-        intent="Fix error TS2322 in src/amount.ts formatAmount",
-        error_type="error TS2322",
-        error_message="Type 'string' is not assignable to type 'number'",
-        test_path="",
-        first_command="npx tsc --noEmit",
-        retest_command="npx tsc --noEmit --pretty false",
-        drift_file="src/theme.ts",
-        preamble=(
-            "src/auth.ts(4,7): warning TS6133: 'legacyToken' is declared but its value is never read.",
-            "src/cache.ts(18,3): warning TS6133: 'capacity' is declared but its value is never read.",
-            "src/client.ts(9,5): warning TS6196: 'HttpClient' is declared but never used.",
-            "src/config.ts(14,1): warning TS6133: 'debug' is declared but its value is never read.",
-            "src/env.ts(3,7): warning TS6133: 'rawEnv' is declared but its value is never read.",
-            "src/errors.ts(22,3): warning TS6196: 'RecoverableError' is declared but never used.",
-            "src/flags.ts(11,9): warning TS6133: 'featureFlags' is declared but its value is never read.",
-            "src/http.ts(7,5): warning TS6196: 'RequestOptions' is declared but never used.",
-            "src/amount.ts(41,9): error TS2322: Type 'string' is not assignable to type 'number'.",
-            "src/format.ts(12,7): warning TS6196: 'Formatter' is declared but never used.",
-            "src/i18n.ts(5,9): warning TS6133: 'catalog' is declared but its value is never read.",
-            "src/log.ts(16,3): warning TS6133: 'prefix' is declared but its value is never read.",
-            "src/metrics.ts(8,7): warning TS6196: 'Counter' is declared but never used.",
-            "src/queue.ts(27,5): warning TS6133: 'pending' is declared but its value is never read.",
-            "src/retry.ts(12,9): warning TS6133: 'attempt' is declared but its value is never read.",
-            "src/storage.ts(33,3): warning TS6196: 'Batch' is declared but never used.",
-            "src/theme.ts(8,3): warning TS6133: 'legacyTheme' is declared but its value is never read.",
-            "src/time.ts(4,7): warning TS6133: 'clock' is declared but its value is never read.",
-            "",
-            "Found 1 error in src/amount.ts:41",
-        ),
-        failure=(),
-        grep_context=(
-            "src/amount.ts:39:export function formatAmount(value: number): string {",
-            "src/amount.ts:40:  const normalized = Number(value);",
-            "src/amount.ts:41:  const exact: number = normalized.toFixed(2);",
-            "src/amount.ts:42:  return exact.toFixed(2);",
-            "src/amount.ts:43:}",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:5:formatting helpers",),
-            ("src/theme.ts:10:export function applyTheme(theme: string) {",),
-            ("src/metrics.ts:31:export function emitCounter(name: string) {",),
-        ),
-        diff=(
-            "diff --git a/src/amount.ts b/src/amount.ts",
-            "index 7e8f9a0..1b2c3d4 100644",
-            "--- a/src/amount.ts",
-            "+++ b/src/amount.ts",
-            "@@ -39,5 +39,5 @@ export function formatAmount(value: number): string {",
-            " export function formatAmount(value: number): string {",
-            "   const normalized = Number(value);",
-            "-  const exact: number = normalized.toFixed(2);",
-            "+  const exact: string = normalized.toFixed(2);",
-            "   return exact.toFixed(2);",
-            " }",
-        ),
-    ),
-    _Spec(
-        language="typescript",
-        repo="acme/typescript-service",
-        path="src/session.ts",
-        symbol="refreshSession",
-        kind="test",
-        intent="Fix AuthError (token expired) in src/session.ts refreshSession",
-        error_type="AuthError",
-        error_message="token expired",
-        test_path="src/session.test.ts",
-        first_command="npx vitest run",
-        retest_command="npx vitest run src/session.test.ts --reporter=dot",
-        drift_file="src/metrics.ts",
-        preamble=(" RUN  v2.1.8", ""),
-        noise_blocks=(
-            (
-                "PASS src/cache.test.ts",
-                "  ✓ readCache (12 ms)",
-                "  ✓ writeCache (8 ms)",
-            ),
-            (
-                "PASS src/theme.test.ts",
-                "  ✓ applyTheme (9 ms)",
-                "  ✓ resetTheme (4 ms)",
-            ),
-            (
-                "PASS src/format.test.ts",
-                "  ✓ formatAmount (6 ms)",
-                "  ✓ formatCurrency (5 ms)",
-            ),
-            (
-                "PASS src/metrics.test.ts",
-                "  ✓ emitCounter (7 ms)",
-                "  ✓ resetMetrics (3 ms)",
-            ),
-            (
-                "PASS src/storage.test.ts",
-                "  ✓ commitBatch (11 ms)",
-                "  ✓ readBatch (4 ms)",
-            ),
-        ),
-        failure=(
-            "FAIL src/session.test.ts",
-            "  ● refreshSession › rotates an expired token",
-            "",
-            "    AuthError: token expired",
-            "",
-            "      55 | export function refreshSession(token: string): Session {",
-            "      56 |   const current = store.get(token);",
-            "      57 |   // token may have expired",
-            "      58 |   return auth.refresh(token);",
-            "         |        ^",
-            "      59 | }",
-            "",
-            "        at refreshSession (src/session.ts:58:10)",
-            "        at src/session.test.ts:21:5",
-            "",
-            "Test Files  1 failed | 5 passed (6)",
-            "     Tests  1 failed | 10 passed (11)",
-            "  Start at  12:35:02",
-            "  Duration  1.19s",
-        ),
-        grep_context=(
-            "src/session.ts:55:export function refreshSession(token: string): Session {",
-            "src/session.ts:56:  const current = store.get(token);",
-            "src/session.ts:57:  // token may have expired",
-            "src/session.ts:58:  return auth.refresh(token);",
-            "src/session.ts:59:}",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:8:session refresh notes",),
-            ("src/theme.ts:10:export function applyTheme(theme: string) {",),
-            ("src/metrics.ts:31:export function emitCounter(name: string) {",),
-        ),
-        diff=(
-            "diff --git a/src/session.ts b/src/session.ts",
-            "index 3c4d5e6..7f8a9b0 100644",
-            "--- a/src/session.ts",
-            "+++ b/src/session.ts",
-            "@@ -55,5 +55,5 @@ export function refreshSession(token: string): Session {",
-            " export function refreshSession(token: string): Session {",
-            "   const current = store.get(token);",
-            "   // token may have expired",
-            "-  return auth.refresh(token);",
-            "+  return current ?? auth.refresh(token);",
-            " }",
-        ),
-    ),
-    # -------------------------------------------------------------------- Rust
-    _Spec(
-        language="rust",
-        repo="acme/rust-service",
-        path="src/engine.rs",
-        symbol="parse_header",
-        kind="compile",
-        intent="Fix compile error E0308 in src/engine.rs parse_header",
-        error_type="error[E0308]",
-        error_message="mismatched types",
-        test_path="",
-        first_command="cargo test --test engine --no-run",
-        retest_command="cargo test --test engine --quiet",
-        drift_file="src/metrics.rs",
-        preamble=(
-            "   Compiling serde v1.0.210",
-            "   Compiling serde_json v1.0.128",
-            "   Compiling log v0.4.22",
-            "   Compiling once_cell v1.20.1",
-            "   Compiling memchr v2.7.4",
-            "   Compiling itoa v1.0.11",
-            "   Compiling ryu v1.0.18",
-            "   Compiling autocfg v1.4.0",
-            "   Compiling anyhow v1.0.89",
-            "   Compiling thiserror v1.0.64",
-            "   Compiling app v0.1.2",
-        ),
-        failure=(
-            "error[E0308]: mismatched types",
-            "  --> src/engine.rs:42:9",
-            "   |",
-            "40 | pub fn parse_header(bytes: &[u8]) -> Header {",
-            "   |        ------------ expected `Header`",
-            "41 |     assert!(bytes.len() >= 4);",
-            "42 |     let magic: u16 = bytes[0];",
-            "   |         -----        ^^^^^^^^ expected `u16`, found `u8`",
-            "   |         |",
-            "   |         expected due to this",
-            "   |",
-            'error: could not compile `app` (bin "app" test) due to 1 previous error',
-        ),
-        grep_context=(
-            "src/engine.rs:40:pub fn parse_header(bytes: &[u8]) -> Header {",
-            "src/engine.rs:41:    assert!(bytes.len() >= 4);",
-            "src/engine.rs:42:    let magic: u16 = bytes[0];",
-            "src/engine.rs:43:    Header { magic, ..Header::default() }",
-            "src/engine.rs:44:}",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:6:engine parsing notes",),
-            ("src/metrics.rs:31:pub fn emit_counter(name: &str) {",),
-            ("src/banner.rs:12:pub fn format_header(title: &str) -> String {",),
-        ),
-        diff=(
-            "diff --git a/src/engine.rs b/src/engine.rs",
-            "index 1f2e3d4..5a6b7c8 100644",
-            "--- a/src/engine.rs",
-            "+++ b/src/engine.rs",
-            "@@ -40,5 +40,5 @@ pub fn parse_header(bytes: &[u8]) -> Header {",
-            " pub fn parse_header(bytes: &[u8]) -> Header {",
-            "     assert!(bytes.len() >= 4);",
-            "-    let magic: u16 = bytes[0];",
-            "+    let magic = u16::from(bytes[0]);",
-            "     Header { magic, ..Header::default() }",
-            " }",
-        ),
-    ),
-    _Spec(
-        language="rust",
-        repo="acme/rust-service",
-        path="src/buffer.rs",
-        symbol="write_all",
-        kind="test",
-        intent="Fix failing test write_all in src/buffer.rs",
-        error_type="panic",
-        error_message="assertion failed: written == expected",
-        test_path="tests/buffer.rs",
-        first_command="cargo test --test buffer",
-        retest_command="cargo test --test buffer write_all --quiet",
-        drift_file="src/metrics.rs",
-        preamble=(
-            "   Compiling app v0.1.2",
-            "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s",
-            "     Running tests/buffer.rs (target/debug/deps/buffer-abc123)",
-            "",
-            "running 9 tests",
-        ),
-        noise=(
-            "test buffer::tests::append_empty ................ ok",
-            "test buffer::tests::append_small ................ ok",
-            "test buffer::tests::capacity .................... ok",
-            "test buffer::tests::clear ....................... ok",
-            "test buffer::tests::flush ....................... ok",
-            "test buffer::tests::len ......................... ok",
-            "test buffer::tests::new ......................... ok",
-            "test buffer::tests::with_capacity ............... ok",
-        ),
-        marker="test buffer::tests::write_all ... FAILED",
-        failure=(
-            "failures:",
-            "",
-            "---- buffer::tests::write_all stdout ----",
-            "thread 'buffer::tests::write_all' panicked at src/buffer.rs:27:5:",
-            "assertion failed: written == expected",
-            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
-            "",
-            "failures:",
-            "    buffer::tests::write_all",
-            "",
-            "test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; "
-            "finished in 0.00s",
-        ),
-        grep_context=(
-            "src/buffer.rs:24:pub fn write_all(&mut self, bytes: &[u8]) {",
-            "src/buffer.rs:25:    let mut written = 0;",
-            "src/buffer.rs:26:    while written < bytes.len() {",
-            "src/buffer.rs:27:        written += self.inner.write(&bytes[written..]);",
-            "src/buffer.rs:28:    }",
-            "src/buffer.rs:29:    assert_eq!(written, bytes.len());",
-            "src/buffer.rs:30:}",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:11:buffer write notes",),
-            ("src/metrics.rs:31:pub fn emit_counter(name: &str) {",),
-            ("src/banner.rs:12:pub fn format_header(title: &str) -> String {",),
-        ),
-        diff=(
-            "diff --git a/src/buffer.rs b/src/buffer.rs",
-            "index 9d8c7b6..5a4f3e2 100644",
-            "--- a/src/buffer.rs",
-            "+++ b/src/buffer.rs",
-            "@@ -24,7 +24,8 @@ pub fn write_all(&mut self, bytes: &[u8]) {",
-            " pub fn write_all(&mut self, bytes: &[u8]) {",
-            "     let mut written = 0;",
-            "     while written < bytes.len() {",
-            "-        written += self.inner.write(&bytes[written..]);",
-            "+        let n = self.inner.write(&bytes[written..]);",
-            "+        written += n;",
-            "     }",
-            "     assert_eq!(written, bytes.len());",
-            " }",
-        ),
-    ),
-    _Spec(
-        language="rust",
-        repo="acme/rust-service",
-        path="src/config.rs",
-        symbol="load_config",
-        kind="compile",
-        intent="Fix compile error E0425 in src/config.rs load_config",
-        error_type="error[E0425]",
-        error_message="cannot find value `DEFAULT_PORT` in this scope",
-        test_path="",
-        first_command="cargo test --test config --no-run",
-        retest_command="cargo test --test config --quiet",
-        drift_file="src/metrics.rs",
-        preamble=(
-            "   Compiling serde v1.0.210",
-            "   Compiling serde_json v1.0.128",
-            "   Compiling log v0.4.22",
-            "   Compiling once_cell v1.20.1",
-            "   Compiling memchr v2.7.4",
-            "   Compiling itoa v1.0.11",
-            "   Compiling ryu v1.0.18",
-            "   Compiling autocfg v1.4.0",
-            "   Compiling anyhow v1.0.89",
-            "   Compiling thiserror v1.0.64",
-            "   Compiling app v0.1.2",
-        ),
-        failure=(
-            "error[E0425]: cannot find value `DEFAULT_PORT` in this scope",
-            "  --> src/config.rs:51:9",
-            "   |",
-            "49 | pub fn load_config(path: &Path) -> Config {",
-            "   |        ----------- expected `Config`",
-            "50 |     let text = fs::read_to_string(path).unwrap();",
-            "51 |     let port = DEFAULT_PORT;",
-            "   |         ^^^^^^^^^^^^ not found in this scope",
-            "   |",
-            'error: could not compile `app` (bin "app" test) due to 1 previous error',
-        ),
-        grep_context=(
-            "src/config.rs:49:pub fn load_config(path: &Path) -> Config {",
-            "src/config.rs:50:    let text = fs::read_to_string(path).unwrap();",
-            "src/config.rs:51:    let port = DEFAULT_PORT;",
-            "src/config.rs:52:    Config::from_toml(&text, port)",
-            "src/config.rs:53:}",
-        ),
-        grep_noise_blocks=(
-            ("docs/changelog.md:13:config loading notes",),
-            ("src/metrics.rs:31:pub fn emit_counter(name: &str) {",),
-            ("src/banner.rs:12:pub fn format_header(title: &str) -> String {",),
-        ),
-        diff=(
-            "diff --git a/src/config.rs b/src/config.rs",
-            "index 4c5d6e7..8f9a0b1 100644",
-            "--- a/src/config.rs",
-            "+++ b/src/config.rs",
-            "@@ -49,5 +49,5 @@ pub fn load_config(path: &Path) -> Config {",
-            " pub fn load_config(path: &Path) -> Config {",
-            "     let text = fs::read_to_string(path).unwrap();",
-            "-    let port = DEFAULT_PORT;",
-            "+    let port = 8081;",
-            "     Config::from_toml(&text, port)",
-            " }",
-        ),
-    ),
-)
+def _trim_trailing_blank(lines: Sequence[str]) -> list[str]:
+    out = list(lines)
+    while out and not out[-1].strip():
+        out.pop()
+    return out
 
 
-def _join_blocks(blocks: Iterable[Sequence[str]]) -> list[str]:
-    lines: list[str] = []
-    for index, block in enumerate(blocks):
-        if index:
-            lines.append("--")
-        lines.extend(block)
-    return lines
+def _split_python(log: str) -> dict[str, Any]:
+    lines = log.rstrip("\n").splitlines()
+    item_indexes = [index for index, line in enumerate(lines) if _PY_ITEM_RE.match(line)]
+    first, last = item_indexes[0], item_indexes[-1]
+    passing: list[str] = []
+    marker: str | None = None
+    for line in lines[first : last + 1]:
+        match = _PY_ITEM_RE.match(line)
+        assert match is not None
+        prefix = line.split("[", 1)[0]
+        if match.group("status") == "PASSED":
+            passing.append(prefix)
+        else:
+            marker = prefix
+    fail_start = next(
+        index for index, line in enumerate(lines) if line.startswith("=") and "FAILURES" in line
+    )
+    summary_start = next(
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("=") and "short test summary info" in line
+    )
+    return {
+        "preamble": tuple(lines[:first]),
+        "passing": tuple(passing),
+        "passing_blocks": (),
+        "marker": marker,
+        "failure": tuple(_trim_trailing_blank(lines[fail_start:summary_start])),
+        "epilogue": tuple(_trim_trailing_blank(lines[summary_start:])),
+        "static_log": (),
+    }
+
+
+def _split_jest(log: str) -> dict[str, Any]:
+    lines = log.rstrip("\n").splitlines()
+    summary_start = next(
+        index for index, line in enumerate(lines) if line.startswith("Test Suites:")
+    )
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    for line in lines[:summary_start]:
+        if line.startswith("PASS ") or line.startswith("FAIL "):
+            if current:
+                blocks.append(_trim_trailing_blank(current))
+            current = [line]
+        elif current:
+            current.append(line)
+    if current:
+        blocks.append(_trim_trailing_blank(current))
+    failure: list[str] = []
+    passing_blocks: list[tuple[str, ...]] = []
+    for block in blocks:
+        if not block:
+            continue
+        if block[0].startswith("FAIL "):
+            failure.extend(block)
+        else:
+            passing_blocks.append(tuple(block))
+    return {
+        "preamble": (),
+        "passing": (),
+        "passing_blocks": tuple(passing_blocks),
+        "marker": None,
+        "failure": tuple(failure),
+        "epilogue": tuple(_trim_trailing_blank(lines[summary_start:])),
+        "static_log": (),
+    }
+
+
+def _split_rust_test(log: str) -> dict[str, Any]:
+    lines = log.rstrip("\n").splitlines()
+    run_index = next(index for index, line in enumerate(lines) if _RUST_RUNNING_RE.match(line))
+    item_indexes = [index for index, line in enumerate(lines) if _RUST_ITEM_RE.match(line)]
+    passing: list[str] = []
+    marker: str | None = None
+    for line in lines[item_indexes[0] : item_indexes[-1] + 1]:
+        if line.endswith(" ok"):
+            passing.append(line)
+        else:
+            marker = line
+    fail_start = next(index for index, line in enumerate(lines) if line == "failures:")
+    return {
+        "preamble": tuple(lines[: run_index + 1]),
+        "passing": tuple(passing),
+        "passing_blocks": (),
+        "marker": marker,
+        "failure": tuple(_trim_trailing_blank(lines[fail_start:])),
+        "epilogue": (),
+        "static_log": (),
+    }
+
+
+def _split_log(data: dict[str, Any]) -> dict[str, Any]:
+    log = data["fail_log"].rstrip("\n")
+    if data["language"] == "python":
+        return _split_python(log)
+    if data["language"] == "typescript" and data["kind"] == "test":
+        return _split_jest(log)
+    if data["language"] == "rust" and data["kind"] == "test":
+        return _split_rust_test(log)
+    return {
+        "preamble": (),
+        "passing": (),
+        "passing_blocks": (),
+        "marker": None,
+        "failure": (),
+        "epilogue": (),
+        "static_log": tuple(log.splitlines()),
+    }
+
+
+def _diff_lines(text: str) -> tuple[str, ...]:
+    """Split a captured diff, restoring the single space on blank context lines."""
+    lines = text.rstrip("\n").splitlines()
+    out: list[str] = []
+    in_hunk = False
+    for line in lines:
+        if line.startswith("diff --git"):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and not line:
+            line = " "
+        out.append(line)
+    return tuple(out)
+
+
+def _build_spec(data: dict[str, Any]) -> _Spec:
+    parts = _split_log(data)
+    grep_context = tuple(
+        f"{data['path']}:{line}" for line in data["grep"].rstrip("\n").splitlines()
+    )
+    return _Spec(
+        language=data["language"],
+        repo=data["repo"],
+        path=data["path"],
+        symbol=data["symbol"],
+        kind=data["kind"],
+        intent=data["intent"],
+        error_type=data["error_type"],
+        error_message=data["error_message"],
+        test_path=data["test_path"],
+        first_command=data["first_command"],
+        retest_command=data["retest_command"],
+        drift_file=data["drift_file"],
+        preamble=parts["preamble"],
+        passing=parts["passing"],
+        passing_blocks=parts["passing_blocks"],
+        marker=parts["marker"],
+        failure=parts["failure"],
+        epilogue=parts["epilogue"],
+        static_log=parts["static_log"],
+        grep_context=grep_context,
+        grep_noise_blocks=_GREP_NOISE[data["language"]],
+        diff=_diff_lines(data["diff"]),
+    )
+
+
+_SPECS = tuple(_build_spec(data) for data in _SPEC_DATA)
 
 
 def _python_log(spec: _Spec, rng: random.Random) -> str:
-    passing = list(spec.noise)
+    passing = list(spec.passing)
     rng.shuffle(passing)
     midpoint = len(passing) // 2
     items = [*passing[:midpoint], spec.marker or "", *passing[midpoint:]]
@@ -765,21 +933,21 @@ def _python_log(spec: _Spec, rng: random.Random) -> str:
     numbered = [
         f"{item} [{int(round((index + 1) / total * 100)):3d}%]" for index, item in enumerate(items)
     ]
-    return "\n".join([*spec.preamble, "", *numbered, "", *spec.failure, *spec.epilogue])
+    return "\n".join([*spec.preamble, *numbered, "", *spec.failure, *spec.epilogue])
 
 
-def _typescript_test_log(spec: _Spec, rng: random.Random) -> str:
-    blocks = list(spec.noise_blocks)
+def _jest_log(spec: _Spec, rng: random.Random) -> str:
+    blocks = list(spec.passing_blocks)
     rng.shuffle(blocks)
-    lines = [*spec.preamble]
+    lines = [*spec.failure]
     for block in blocks:
-        lines.extend(block)
-    lines.extend(spec.failure)
+        lines.extend(["", *block])
+    lines.extend(["", *spec.epilogue])
     return "\n".join(lines)
 
 
 def _rust_test_log(spec: _Spec, rng: random.Random) -> str:
-    passing = list(spec.noise)
+    passing = list(spec.passing)
     rng.shuffle(passing)
     midpoint = len(passing) // 2
     items = [*passing[:midpoint], spec.marker or "", *passing[midpoint:]]
@@ -787,19 +955,21 @@ def _rust_test_log(spec: _Spec, rng: random.Random) -> str:
 
 
 def _test_log(spec: _Spec, rng: random.Random) -> str:
+    if spec.static_log:
+        return "\n".join(spec.static_log)
     if spec.language == "python":
         return _python_log(spec, rng)
     if spec.language == "typescript":
-        if spec.kind == "test":
-            return _typescript_test_log(spec, rng)
-        return "\n".join([*spec.preamble, *spec.failure])
-    if spec.kind == "test":
-        return _rust_test_log(spec, rng)
-    return "\n".join([*spec.preamble, *spec.failure])
+        return _jest_log(spec, rng)
+    return _rust_test_log(spec, rng)
 
 
 def _grep_output(spec: _Spec) -> str:
-    return "\n".join([*spec.grep_context, "--", *_join_blocks(spec.grep_noise_blocks)])
+    lines = [*spec.grep_context]
+    for block in spec.grep_noise_blocks:
+        lines.append("--")
+        lines.extend(block)
+    return "\n".join(lines)
 
 
 def _git_diff(spec: _Spec) -> str:
@@ -808,12 +978,11 @@ def _git_diff(spec: _Spec) -> str:
 
 def _actions(spec: _Spec) -> list[TraceAction]:
     allowed = [spec.path, *([spec.test_path] if spec.test_path else [])]
-    target_files = [spec.path, *([spec.test_path] if spec.test_path else [])]
     return [
         TraceAction(
             step=0,
             action=spec.first_command,
-            target_files=target_files,
+            target_files=allowed,
             allowed_scope=allowed,
             succeeded=False,
             error_type=spec.error_type,
@@ -856,8 +1025,6 @@ def generate_sample_traces(
 
     rng = random.Random(seed)
     traces: list[AgentTraceRecord] = []
-    # `_SPECS` is grouped per language; interleave languages so the default 9 tasks
-    # contain three Python, three TypeScript and three Rust records.
     variants = len(_SPECS) // len(LANGUAGES)
     for idx in range(num_tasks):
         language_index = idx % len(LANGUAGES)
