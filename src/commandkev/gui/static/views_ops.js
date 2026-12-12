@@ -1243,10 +1243,14 @@ export const ModelsView = {
       busyPulling: [...this.busyPulling].sort(),
       activePulls: activePulls.map(({ row, job }) => `${row.id}:${job.id}:${job.state}`),
     });
-    if (sig === this.renderSig) return;
+    if (sig === this.renderSig) {
+      if (this.updateElapsed) this.updateElapsed();
+      return;
+    }
     this.renderSig = sig;
     const focus = captureFocus(this.root);
 
+    const elapsedBanners = [];
     const banners = [];
     if (store.serving?.switch?.status === "error") {
       banners.push(h("div", { class: "alert warn", style: "border-color:var(--err);color:var(--err)" },
@@ -1260,15 +1264,26 @@ export const ModelsView = {
         t("学習系ジョブが実行中です。同一マシンでの推論は GPU を奪い合うため遅くなる可能性があります。")));
     }
     if (switching) {
-      banners.push(h("div", { class: "alert warn" },
-        t("切替中: {target}（{d}）", { target: switchTarget ?? "heuristic", d: fmtDuration(switchStarted) })));
+      const target = switchTarget ?? "heuristic";
+      const banner = h("div", { class: "alert warn" });
+      const update = () => replace(banner, t("切替中: {target}（{d}）", {
+        target, d: fmtDuration(switchStarted),
+      }));
+      update();
+      elapsedBanners.push(update);
+      banners.push(banner);
     }
     for (const { row, job } of activePulls) {
-      banners.push(h("div", { class: "alert warn" },
+      const banner = h("div", { class: "alert warn" });
+      const update = () => replace(banner,
         t("Pull 中: {name}（{d}）", { name: row.name, d: fmtDuration(job.started_at) }),
         " ",
-        h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る"))));
+        h("a", { href: `#jobs?id=${encodeURIComponent(job.id)}` }, t("ジョブログを見る")));
+      update();
+      elapsedBanners.push(update);
+      banners.push(banner);
     }
+    this.updateElapsed = () => { for (const update of elapsedBanners) update(); };
 
     const backendSel = h("select", { name: "backend", style: "width:auto" },
       ["auto", "mlx", "torch"].map((v) => h("option", { value: v, selected: this.backend === v }, v)));
