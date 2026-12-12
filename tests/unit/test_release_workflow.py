@@ -21,6 +21,7 @@ WHEEL_BUNDLE_TOKENS = [
     "commandkev/gui/static/",
     "commandkev/resources/configs/",
     "commandkev/gui/static/i18n.js",
+    "commandkev/gui/static/scenarios.js",
     "commandkev/resources/hooks/kev_hook.py",
     "/workspace/",
     ".safetensors",
@@ -33,6 +34,7 @@ BUNDLED_FILES = [
     "commandkev/gui/static/app.js",
     "commandkev/gui/static/style.css",
     "commandkev/gui/static/i18n.js",
+    "commandkev/gui/static/scenarios.js",
     "commandkev/resources/configs/heuristic.yaml",
     "commandkev/resources/hooks/kev_hook.py",
 ]
@@ -214,7 +216,11 @@ def test_ci_and_release_run_the_same_wheel_verification_script() -> None:
 
 def test_wheel_verification_requires_hooks_and_i18n_files() -> None:
     script = _wheel_verify_script("ci.yml", "wheel")
-    for name in ("commandkev/gui/static/i18n.js", "commandkev/resources/hooks/kev_hook.py"):
+    for name in (
+        "commandkev/gui/static/i18n.js",
+        "commandkev/gui/static/scenarios.js",
+        "commandkev/resources/hooks/kev_hook.py",
+    ):
         assert f'"{name}"' in script
     assert "wheel is missing required bundled files" in script
 

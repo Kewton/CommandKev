@@ -116,6 +116,8 @@ The quickstart has three steps: (1) enable an official model, (2) try compressio
 
 Pressing a scenario chip fills the form and immediately runs `score_spans`.
 
+Next to the chips, a **sample-log dropdown** lists every bundled sample grouped by language (Python / TypeScript / Rust / grep). Selecting one fills the form and runs `score_spans` immediately, just like a chip. All samples are original logs: a Python AssertionError, `tsc` type errors, a jest failure, `cargo build` compile errors, a `cargo test` panic and a long fully passing pytest log. The `tsc` / jest / Rust error lines are protected; warnings and successful lines are not.
+
 1. **Large pytest log**: see how a noisy test log compresses while the traceback and `FAILED` lines stay.
 2. **Noisy grep output**: only the relevant source hits survive from a large set of doc / config matches.
 3. **Repeated error**: sending the same error in one session returns a Guard v2 Soft Nudge on the third run. **Run 3 times (reproduce the nudge)** does this for you, and you can watch the consecutive count (1/3 → 3/3) and reset the session.

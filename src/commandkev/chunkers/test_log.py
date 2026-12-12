@@ -10,13 +10,29 @@ from ..schemas import SpanItem
 _PROTECTED_LINE_RE = re.compile(
     r"(?:Traceback \(most recent call last\):|\bFAILED\b|\bERROR\b(?=[\s:])"
     r"|\bAssertionError\b|\bTypeError\b|\bValueError\b|\bKeyError\b|\bRuntimeError\b"
-    r"|^\s*E\s{2,}\S)",
+    r"|^\s*E\s{2,}\S"
+    # Clear TypeScript / Rust / JavaScript error shapes only (no bare "error" match).
+    r"|error TS\d+"
+    r"|error\[E\d+\]"
+    r"|^error:"
+    r"|panicked at\b"
+    r"|^FAIL\s+\S)",
     re.MULTILINE,
 )
 
 _SECTION_BOUNDARY_RE = re.compile(
     r"^(?:={3,}\s*.*={3,}|_{3,}\s*.*_{3,}|Traceback \(most recent call last\):|"
-    r"(?:FAILED|ERROR|PASSED|SKIPPED)\s+\S+|tests?/[^\s:]+\.py::)",
+    r"(?:FAILED|ERROR|PASSED|SKIPPED)\s+\S+|tests?/[^\s:]+\.py::"
+    # tsc diagnostics and jest / vitest summaries
+    r"|.*error TS\d+"
+    r"|(?:PASS|FAIL)\s+\S+"
+    # cargo build / test structure (cargo indents its progress lines)
+    r"|\s*Compiling\b"
+    r"|\s*warning(?::|\[|\s)"
+    r"|\s*error(?:\[|:)"
+    r"|test\s+.*\.\.\.\s+(?:ok|FAILED|ignored)$"
+    r"|----\s+.*\s+stdout\s+----$"
+    r"|test result:)",
 )
 
 
