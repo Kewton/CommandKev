@@ -326,6 +326,7 @@ Run `kev doctor` first: it checks Python, the inference backends (MLX / torch), 
 
 | Symptom | Check |
 | :--- | :--- |
+| Preset download or `kev doctor --online` fails with `CERTIFICATE_VERIFY_FAILED` | python.org's Python does not use the macOS certificate store. Run `Install Certificates.command`, or set `SSL_CERT_FILE` to a CA bundle (for example `python -m certifi`). CommandKev also falls back to `certifi`'s CA bundle automatically |
 | `fallback_reason` is `client_connection_error` | Is the server running? Are `COMMANDKEV_BASE_URL` and the port correct? Check with `kev status` |
 | `fallback_reason` is `client_timeout` | Is the model still loading on first start? Is `COMMANDKEV_TIMEOUT` too short? |
 | The first start / inference is very slow | The base model (~1.2 GB for qwen3-0.6b) is being downloaded for the first time. Follow progress with `kev logs -f` |

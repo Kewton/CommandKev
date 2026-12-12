@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from . import tls
 from .backends.backbone import build_backbone
 from .backends.heuristic import HeuristicBackend
 from .cli_result import CliResult
@@ -873,6 +874,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         summary = handler(args) if handler is not None else handlers[args.subcommand](args)
     except MissingDependencyError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except tls.CertificateVerifyError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     if isinstance(summary, CliResult):

@@ -326,6 +326,7 @@ Guard v2 が `recommended_nudge` を返したときだけ、それを `additiona
 
 | 症状 | 確認すること |
 | :--- | :--- |
+| プリセットのダウンロードや `kev doctor --online` が `CERTIFICATE_VERIFY_FAILED` で失敗する | python.org 版の Python は macOS の証明書ストアを使わない。`Install Certificates.command` を実行するか、`SSL_CERT_FILE` に CA バンドル（例: `python -m certifi`）を指定する。CommandKev は `certifi` の CA バンドルにも自動でフォールバックする |
 | `fallback_reason` が `client_connection_error` | サーバーが起動しているか、`COMMANDKEV_BASE_URL` とポートが正しいか。`kev status` で状態を確認 |
 | `fallback_reason` が `client_timeout` | 初回のモデル読み込み中ではないか、`COMMANDKEV_TIMEOUT` が短すぎないか |
 | 初回の起動・推論がとても遅い | ベースモデル（qwen3-0.6b で約 1.2 GB）を初回ダウンロードしている。`kev logs -f` で進捗を確認 |

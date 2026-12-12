@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import __version__, paths, presets
+from . import __version__, paths, presets, tls
 from .cli_result import CliResult
 from .deps import PACKAGE_EXTRAS, install_hint, is_apple_silicon
 from .integrations import hook_status
@@ -408,7 +408,7 @@ def _head_ok(url: str, timeout: float = ONLINE_TIMEOUT_S) -> bool:
         url, method="HEAD", headers={"User-Agent": f"CommandKev-Doctor/{__version__}"}
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with tls.urlopen(request, timeout=timeout) as response:
             return 200 <= int(response.status) < 400
     except Exception:
         return False
