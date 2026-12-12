@@ -181,6 +181,8 @@ uv run kev status
 
 ## 6. Datasets (Lab)
 
+> **Tip**: for inference alone the official preset is enough, so no dataset is needed.
+
 The **Datasets** screen shows the list first; **+ Create dataset** opens the creation panel. There are three ways to create a dataset:
 
 | Method | What it does | Good for |
@@ -188,6 +190,24 @@ The **Datasets** screen shows the list first; **+ Create dataset** opens the cre
 | **Synthetic** | Generates test logs, grep outputs and guard examples | Trying things out, this tutorial |
 | **Upload traces** | Extracts training data from agent run records (`AgentTraceRecord` JSONL) | Training on your own agent's data |
 | **Public SWE corpus** | Builds from Hugging Face datasets such as `SWE-bench/SWE-smith-trajectories` | Serious training |
+
+### Sample traces (startup)
+
+The **Upload traces** tab has **Download sample JSONL** and **Try now with sample data**. The
+samples cover Python / TypeScript / Rust (three tasks each) and can be extracted as-is; the
+minimal `AgentTraceRecord` shape is collapsed under **Minimal AgentTraceRecord example**.
+
+```bash
+uv run kev sample-traces --out /tmp/sample_traces.jsonl
+uv run kev extract --traces /tmp/sample_traces.jsonl --out-dir artifacts/datasets/sample
+```
+
+**Try now with sample data** fetches `GET /ui/api/datasets/sample-traces` and uploads the
+response to the regular trace endpoint as `sample-001`, `sample-002`, ... (double clicks are
+ignored while the upload runs).
+
+Get data in three stages: (1) sample / synthetic data to check the pipeline, (2) the public
+SWE corpus for practical training, (3) `git replay` to adapt to your own repository.
 
 Create synthetic data: enter `tutorial-syn` as the dataset name and press **Generate synthetic data**.
 

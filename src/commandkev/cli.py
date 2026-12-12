@@ -1050,11 +1050,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Wave 2 subcommands (doctor #31, daemon #32, init claude-code #33).
     from . import daemon
+    from .data import samples as sample_traces
     from .doctor import cmd_doctor
     from .doctor import register_subparser as register_doctor
     from .integrations import claude_code
 
     register_doctor(sub, common).set_defaults(doctor_handler=cmd_doctor)
+    sample_traces.register_subparser(sub, common).set_defaults(
+        sample_traces_handler=sample_traces.cmd_sample_traces
+    )
     daemon.register_subparsers(sub, common)
     p_init = sub.add_parser("init", help="Install and manage agent integrations")
     init_sub = p_init.add_subparsers(dest="init_target", required=True)
@@ -1081,7 +1085,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         handler = next(
             (
                 getattr(args, attr)
-                for attr in ("daemon_handler", "doctor_handler", "init_handler")
+                for attr in (
+                    "daemon_handler",
+                    "doctor_handler",
+                    "init_handler",
+                    "sample_traces_handler",
+                )
                 if getattr(args, attr, None) is not None
             ),
             None,
@@ -1096,6 +1105,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if isinstance(summary, CliResult):
         if getattr(args, "result_json", None):
             _write_result_json(args.result_json, summary.summary)
+        # `kev sample-traces` writes its sample directly for the no-`--out` path and
+        # returns an empty text on argument errors, so stdout must stay untouched.
+        if summary.summary.get("command") == "sample-traces" and summary.text == "":
+            return summary.exit_code
         if getattr(args, "json", False) or summary.text is None:
             print(json.dumps(summary.summary, indent=2, ensure_ascii=False))
         else:

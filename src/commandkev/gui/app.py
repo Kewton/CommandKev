@@ -16,6 +16,13 @@ from pydantic import BaseModel, Field
 from .. import __version__
 from ..config import ServeConfig
 from ..core.engine import CommandKevEngine
+from ..data.samples import (
+    DEFAULT_NUM_TASKS,
+    DEFAULT_SEED,
+    MAX_NUM_TASKS,
+    generate_sample_traces,
+    traces_to_jsonl,
+)
 from ..server.app import create_kev_router
 from . import imports
 from . import registry as reg
@@ -176,6 +183,22 @@ def create_gui_router(
     @router.get("/datasets")
     async def get_datasets() -> list[dict[str, Any]]:
         return reg.list_datasets(ws)
+
+    # Declared before `/datasets/{name}` so the literal path always wins.
+    @router.get("/datasets/sample-traces", response_class=Response)
+    async def get_sample_traces(
+        num_tasks: int = Query(DEFAULT_NUM_TASKS, ge=1, le=MAX_NUM_TASKS),
+        seed: int = Query(DEFAULT_SEED),
+    ) -> Response:
+        """Return startup `AgentTraceRecord` samples as NDJSON, ready to re-upload."""
+        traces = generate_sample_traces(num_tasks, seed=seed)
+        return Response(
+            content=traces_to_jsonl(traces),
+            media_type="application/x-ndjson",
+            headers={
+                "Content-Disposition": 'attachment; filename="commandkev_sample_traces.jsonl"'
+            },
+        )
 
     @router.get("/datasets/{name}")
     async def get_dataset(name: str) -> dict[str, Any]:

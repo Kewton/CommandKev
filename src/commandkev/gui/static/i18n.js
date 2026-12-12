@@ -326,6 +326,8 @@ const EN = {
   "データセット一覧": "Datasets",
   "カスタムモデルの学習・評価に使うデータセット（公式プリセットだけ使う場合は不要です）":
     "Datasets used to train and evaluate custom models (not needed if you only use official presets)",
+  "推論だけ試す場合は公式プリセットを使えるため、データ作成は不要です。":
+    "For inference only you can use the official presets, so no dataset is needed.",
   "データセットを作成": "Create dataset",
   "データセット名": "Dataset name",
   "タスク数": "Number of tasks",
@@ -336,6 +338,15 @@ const EN = {
   "合成データを生成": "Generate synthetic data",
   "トレースをアップロード": "Upload traces",
   "トレース JSONL（AgentTraceRecord）": "Trace JSONL (AgentTraceRecord)",
+  "サンプルトレース（Python / TypeScript / Rust 各 3 件）をダウンロードし、そのままアップロードして抽出まで試せます。":
+    "Download Python / TypeScript / Rust sample traces (three each) and upload them as-is to try extraction.",
+  "サンプル JSONL をダウンロード": "Download sample JSONL",
+  "サンプルデータで今すぐ試す": "Try now with sample data",
+  "サンプルを準備中…": "Preparing sample…",
+  "AgentTraceRecord の最小例": "Minimal AgentTraceRecord example",
+  "サンプル JSON": "Sample JSON",
+  "サンプルデータをアップロードしました。抽出ジョブを開始します":
+    "Uploaded the sample data. Starting the extraction job",
   "アップロードして抽出": "Upload & extract",
   "公開 SWE コーパス": "Public SWE corpus",
   "HF データセット ID": "HF dataset ID",

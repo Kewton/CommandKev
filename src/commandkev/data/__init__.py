@@ -45,6 +45,11 @@ from .public_swe import (
     parse_swe_smith_row,
     verify_open_dataset_license,
 )
+from .samples import (
+    generate_sample_traces,
+    traces_to_json,
+    traces_to_jsonl,
+)
 from .sanitizer import (
     assert_no_local_paths,
     discover_eval_task_ids_from_dir,
@@ -77,6 +82,7 @@ __all__ = [
     "fetch_swebench_verified_ids",
     "filter_excluded_examples",
     "find_local_path_leaks",
+    "generate_sample_traces",
     "generate_synthetic_traces",
     "import_public_swe_corpus",
     "load_corpus_stats_from_dir",
@@ -99,6 +105,8 @@ __all__ = [
     "save_span_examples_jsonl",
     "save_traces_jsonl",
     "split_by_group",
+    "traces_to_json",
+    "traces_to_jsonl",
     "unseen_repo_split",
     "verify_open_dataset_license",
     "write_exclude_task_ids",

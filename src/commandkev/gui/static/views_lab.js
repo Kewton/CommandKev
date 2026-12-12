@@ -7,6 +7,38 @@ import {
   api, guarded,
 } from "./ui.js";
 
+// Smallest valid `AgentTraceRecord` shape shown in the upload tab.
+const SAMPLE_TRACE_JSON = JSON.stringify(
+  {
+    task_id: "sample-0000",
+    repo: "acme/python-service",
+    intent: "Fix SyntaxError in src/parser.py",
+    language: "python",
+    source: "sample",
+    tool_outputs: [
+      {
+        output_id: "testlog-0",
+        source_type: "test_log",
+        text: "FAILED tests/test_parser.py::test_parse_tokens",
+      },
+    ],
+    actions: [
+      {
+        step: 0,
+        action: "pytest tests/test_parser.py",
+        target_files: ["src/parser.py"],
+        allowed_scope: ["src/parser.py", "tests/test_parser.py"],
+        succeeded: false,
+        error_type: "SyntaxError",
+        error_message: "unexpected EOF",
+      },
+    ],
+    git_diff: "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py",
+  },
+  null,
+  2,
+);
+
 function panel(title, desc, ...children) {
   return h("section", { class: "panel" },
     h("div", { class: "panel-header" },
@@ -46,6 +78,8 @@ async function submitOnce(e, fn) {
 
 export const DataView = {
   createVisible: false,
+  sampleBusy: false,
+  sampleButton: null,
 
   mount(root, params, ctx) {
     this.root = root;
@@ -62,6 +96,7 @@ export const DataView = {
       },
     }, `+ ${t("データセットを作成")}`);
     replace(root,
+      h("p", { class: "note" }, t("推論だけ試す場合は公式プリセットを使えるため、データ作成は不要です。")),
       panel(t("データセット一覧"), t("カスタムモデルの学習・評価に使うデータセット（公式プリセットだけ使う場合は不要です）"),
         h("div", { class: "row", style: "align-items:center;margin-bottom:12px" },
           this.toggleButton,
@@ -77,6 +112,8 @@ export const DataView = {
     this.root = null;
     this.list = null;
     this.createPanel = null;
+    this.sampleButton = null;
+    // Keep sampleBusy: an in-flight upload must stay locked after leaving and coming back.
   },
 
   refresh(ctx) {
@@ -124,8 +161,17 @@ export const DataView = {
         h("label", { class: "field" }, t("検証比率"), h("input", { name: "val_ratio", type: "number", step: "0.05", min: 0.05, max: 0.95, value: 0.25 })),
         h("label", { class: "field" }, t("分割キー"), h("select", { name: "group_key" }, h("option", {}, "task_id"), h("option", {}, "repo"))),
       ),
+      h("p", { class: "note" }, t("サンプルトレース（Python / TypeScript / Rust 各 3 件）をダウンロードし、そのままアップロードして抽出まで試せます。")),
+      h("div", { class: "row", style: "align-items:center;margin-bottom:8px" },
+        h("a", { href: "/ui/api/datasets/sample-traces", download: "commandkev_sample_traces.jsonl" }, t("サンプル JSONL をダウンロード")),
+        this.sampleButton = h("button", { type: "button", class: "small", onclick: () => this.trySample(ctx) }, t("サンプルデータで今すぐ試す")),
+      ),
       h("label", { class: "field" }, t("トレース JSONL（AgentTraceRecord）"), fileField(h("input", { name: "file", type: "file", accept: ".jsonl,.ndjson,application/x-ndjson", required: true }))),
       h("label", { class: "field" }, t("除外タスクID（カンマ区切り・任意）"), h("input", { name: "exclude" })),
+      h("details", { class: "disclosure" },
+        h("summary", {}, t("AgentTraceRecord の最小例")),
+        h("div", { class: "disclosure-body" }, codeBox(t("サンプル JSON"), SAMPLE_TRACE_JSON)),
+      ),
       h("div", {}, h("button", { class: "primary", type: "submit" }, t("アップロードして抽出"))),
     );
 
@@ -153,6 +199,15 @@ export const DataView = {
         [t("公開 SWE コーパス"), corpus],
       ]),
     );
+    this.syncSampleButton();
+  },
+
+  syncSampleButton() {
+    if (!this.sampleButton) return;
+    this.sampleButton.disabled = this.sampleBusy;
+    this.sampleButton.textContent = this.sampleBusy
+      ? t("サンプルを準備中…")
+      : t("サンプルデータで今すぐ試す");
   },
 
   excludeList(v) {
@@ -183,6 +238,38 @@ export const DataView = {
       }), t("アップロードしました。抽出ジョブを開始します"));
       if (job) { this.createVisible = false; if (this.createPanel) this.createPanel.hidden = true; await ctx.refresh(); }
     });
+  },
+
+  sampleName(ctx) {
+    const used = new Set((ctx.store.datasets || []).map((d) => d.name));
+    for (let i = 1; i < 1000; i += 1) {
+      const name = `sample-${String(i).padStart(3, "0")}`;
+      if (!used.has(name)) return name;
+    }
+    return `sample-${Date.now()}`;
+  },
+
+  async trySample(ctx) {
+    if (this.sampleBusy) return;
+    this.sampleBusy = true;
+    this.syncSampleButton();
+    try {
+      const text = await guarded(() => api("GET", "/datasets/sample-traces", undefined, { raw: true }));
+      if (!text) return;
+      const name = this.sampleName(ctx);
+      const q = new URLSearchParams({ val_ratio: "0.25", group_key: "task_id", exclude_task_ids: "" });
+      const job = await guarded(() => api("POST", `/datasets/${encodeURIComponent(name)}/traces?${q}`, text, {
+        headers: { "content-type": "application/x-ndjson" },
+      }), t("サンプルデータをアップロードしました。抽出ジョブを開始します"));
+      if (job) {
+        this.createVisible = false;
+        if (this.createPanel) this.createPanel.hidden = true;
+        if (this.root) await ctx.refresh();
+      }
+    } finally {
+      this.sampleBusy = false;
+      this.syncSampleButton();
+    }
   },
 
   async submitCorpus(ctx, e) {

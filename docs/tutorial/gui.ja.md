@@ -181,6 +181,8 @@ uv run kev status
 
 ## 6. データ（Lab）
 
+> **ヒント**: 推論だけ試す場合は公式プリセットで足りるため、データ作成は不要です。
+
 **データ** 画面では、一覧を先に表示し、「＋ データセットを作成」で作成パネルを開きます。作成方法は 3 つです。
 
 | 方法 | 内容 | 向いている用途 |
@@ -188,6 +190,19 @@ uv run kev status
 | **合成データ** | テストログ・grep 出力・ガード用の例を自動生成 | 動作確認、チュートリアル |
 | **トレースをアップロード** | エージェントの実行記録（`AgentTraceRecord` 形式の JSONL）から学習データを抽出 | 自分のエージェントのデータで学習したいとき |
 | **公開 SWE コーパス** | Hugging Face の `SWE-bench/SWE-smith-trajectories` などから構築 | 本格的な学習 |
+
+### サンプルトレース（スタートアップ）
+
+**トレースをアップロード** タブには **サンプル JSONL をダウンロード** と **サンプルデータで今すぐ試す** があります。サンプルは Python / TypeScript / Rust（各 3 件）をカバーし、そのまま抽出に使えます。`AgentTraceRecord` の最小例は **AgentTraceRecord の最小例** に折りたたまれています。
+
+```bash
+uv run kev sample-traces --out /tmp/sample_traces.jsonl
+uv run kev extract --traces /tmp/sample_traces.jsonl --out-dir artifacts/datasets/sample
+```
+
+**サンプルデータで今すぐ試す** は `GET /ui/api/datasets/sample-traces` を取得し、その本文を通常のトレースアップロード先へ `sample-001`、`sample-002`、… として送ります（アップロード中は二重送信を無視します）。
+
+データの入手は 3 段階です。(1) サンプル / 合成データで疎通確認、(2) 公開 SWE コーパスで実用学習、(3) `git replay` で自前リポジトリへ適応。
 
 ここでは合成データを作ります。データセット名に `tutorial-syn` と入力し、**合成データを生成** を押します。
 

@@ -338,6 +338,11 @@ def test_notebook_sample_traces_falls_back_without_overwriting_the_form(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
+
+    def older_cli_help() -> str:
+        return "usage: kev [-h] ..."
+
+    notebook_ns["kev_help_text"] = older_cli_help
     notebook_ns.update(
         {
             "DATA_MODE": "sample_traces",
@@ -356,6 +361,47 @@ def test_notebook_sample_traces_falls_back_without_overwriting_the_form(
     assert data_dir.name == "synthetic"
     assert data_dir.parent.is_dir()
     assert "switching to synthetic data" in capsys.readouterr().out
+
+
+def test_notebook_sample_traces_trains_on_generated_data(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    notebook_ns.update(
+        {
+            "DATA_MODE": "sample_traces",
+            "CONFIG_PRESET": "train_default.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 4,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": False,
+        }
+    )
+    assert "sample-traces" in notebook_ns["kev_help_text"]()
+    _exec_cell(notebook_ns, notebook, "part2")
+
+    assert notebook_ns["data_mode"] == "sample_traces"
+    data_dir = Path(notebook_ns["DATA_DIR"])
+    assert data_dir.name == "sample_traces"
+    traces_path = Path(notebook_ns["WORK_ROOT"]) / "data" / "sample_traces.jsonl"
+    assert traces_path.is_file()
+    lines = [line for line in traces_path.read_text(encoding="utf-8").splitlines() if line]
+    assert len(lines) == 9
+    assert all(json.loads(line)["source"] == "sample" for line in lines)
+    for name in ("span_train.jsonl", "span_val.jsonl", "guard_train.jsonl", "guard_val.jsonl"):
+        assert (data_dir / name).is_file(), name
+
+    run_dir = Path(notebook_ns["PART2_RUN_DIR"])
+    for name in (
+        "model.safetensors",
+        "train.json",
+        "calibration.json",
+        "eval.json",
+        "bench.json",
+    ):
+        assert (run_dir / name).is_file(), name
+    assert json.loads((run_dir / "train.json").read_text(encoding="utf-8"))["command"] == "train"
+    assert json.loads((run_dir / "eval.json").read_text(encoding="utf-8"))["command"] == "eval"
 
 
 def test_run_command_terminates_the_child_on_interrupt(
