@@ -110,6 +110,16 @@ kev serve                                        # モデルなし（ヒュー�
 
 既定のポートは `8081` です。`kev up` / `kev status` / `kev down` はポート単位で状態を管理します。GUI（`kev gui`）も同じ `/v1/kev/*` を提供するため、GUI で選んだモデルにそのまま接続することもできます。
 
+GUI を裏で起動するには `kev up --gui` を使います。GUI のオプション（`--workspace` / `--model` / `--presets-dir` / `--configs-dir` / `--allow-host` / `--max-upload-mb`）はそのまま渡せます。
+
+```bash
+kev up --gui --model preset:qwen3-0.6b   # GUI と /v1/kev/* を裏で起動
+kev status                                # GUI の URL とワークスペースを表示
+kev down                                  # serve / gui のどちらも停止
+```
+
+同じポートで `serve` と `gui` は併存できません。起動中の種類が違うときはエラーになるので、`kev down` するか `--port` を変えてください。
+
 ### 3-2. `curl` で確認
 
 ```bash

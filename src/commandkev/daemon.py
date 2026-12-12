@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,25 @@ MAX_LOG_BYTES = 10 * 1024 * 1024
 PROBE_TIMEOUT = 2.0
 NO_SAVINGS_MESSAGE = "n/a (no score_spans calls yet)"
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_SERVER_KINDS = frozenset({"serve", "gui"})
+# (argparse dest, flag) pairs that only make sense for `kev up --gui`.
+_GUI_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("workspace", "--workspace"),
+    ("model", "--model"),
+    ("presets_dir", "--presets-dir"),
+    ("configs_dir", "--configs-dir"),
+    ("allow_host", "--allow-host"),
+    ("max_upload_mb", "--max-upload-mb"),
+)
+
 _LAUNCHED: dict[int, subprocess.Popen] = {}
+# Kind declared by the state file currently being checked. `_state_is_managed`
+# sets it so `_is_commandkev_process` can reject a PID reused across serve/gui
+# without probing the process twice.
+_EXPECTED_PROCESS_KIND: ContextVar[str | None] = ContextVar(
+    "commandkev_expected_process_kind", default=None
+)
 
 
 # ---------------------------------------------------------------------------
@@ -164,6 +183,27 @@ def probe_metrics(host: str, port: int) -> dict[str, Any] | None:
     return _http_get_json(f"{_base_url(host, port)}/v1/kev/metrics")
 
 
+def probe_gui_info(host: str, port: int) -> dict[str, Any] | None:
+    """Return the ``/ui/api/info`` payload of a GUI server, or ``None``.
+
+    A ``kev serve`` process answers 404 here, so this distinguishes a GUI from a
+    standalone serve whose ``/v1/kev/health`` also responds.
+    """
+    return _http_get_json(f"{_base_url(host, port)}/ui/api/info")
+
+
+def _detect_unmanaged_kind(
+    host: str, port: int, health: dict[str, Any] | None
+) -> tuple[str, dict[str, Any] | None]:
+    """Return ``(kind, gui_info)`` for a server without a managed state file."""
+    if health is None:
+        return "serve", None
+    info = probe_gui_info(host, port)
+    if isinstance(info, dict) and isinstance(info.get("workspace"), str):
+        return "gui", info
+    return "serve", None
+
+
 def _port_in_use(host: str, port: int) -> bool:
     try:
         with socket.create_connection((normalize_probe_host(host), port), timeout=1.0):
@@ -241,29 +281,63 @@ def _process_cmdline(pid: int) -> str | None:
     return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
 
 
-def _is_commandkev_process(pid: int) -> bool:
-    """Return whether ``pid`` runs the ``kev serve`` server (guards against PID reuse).
+def _commandkev_subcommand(tokens: list[str]) -> str | None:
+    """Return the subcommand at the launcher position, or ``None``.
 
-    The command line must contain the ``serve`` subcommand and either
-    ``-m commandkev.cli`` (exact module, not a substring) or a ``kev`` executable
-    (exact basename). Hook processes and unrelated servers such as an interpreter
-    living under a ``commandkev/`` directory do not match.
+    The subcommand is the token right after ``-m commandkev.cli`` or right after
+    a ``kev`` executable. Only the launcher position is inspected, so
+    ``kev up --gui`` and ``--gui`` values of other commands are not mistaken for
+    the ``gui`` subcommand.
     """
+    for index, token in enumerate(tokens):
+        if token == "-m" and index + 1 < len(tokens) and tokens[index + 1] == "commandkev.cli":
+            return tokens[index + 2] if index + 2 < len(tokens) else None
+    for index, token in enumerate(tokens):
+        if Path(token).name == "kev":
+            return tokens[index + 1] if index + 1 < len(tokens) else None
+    return None
+
+
+def _commandkev_process_kind(pid: int) -> str | None:
+    """Return ``"serve"`` / ``"gui"`` for a live CommandKev process, else ``None``."""
     if os.name == "nt":
-        return _pid_alive(pid)
+        return None
     cmdline = _process_cmdline(pid)
     if not cmdline:
-        return False
+        return None
     try:
         tokens = shlex.split(cmdline)
     except ValueError:
         tokens = cmdline.split()
-    if "serve" not in tokens:
+    subcommand = _commandkev_subcommand(tokens)
+    return subcommand if subcommand in _SERVER_KINDS else None
+
+
+def _is_commandkev_process(pid: int) -> bool:
+    """Return whether ``pid`` runs ``kev serve`` or ``kev gui`` (guards against PID reuse).
+
+    The subcommand must sit at the launcher position and be ``serve`` or ``gui``,
+    with either ``-m commandkev.cli`` (exact module, not a substring) or a ``kev``
+    executable (exact basename). Hook processes and unrelated servers such as an
+    interpreter living under a ``commandkev/`` directory do not match.
+
+    When :func:`_state_is_managed` knows the kind the state file declares, it sets
+    ``_EXPECTED_PROCESS_KIND`` so a PID reused across ``serve`` and ``gui`` does
+    not match.
+    """
+    if os.name == "nt":
+        return _pid_alive(pid)
+    kind = _commandkev_process_kind(pid)
+    if kind not in _SERVER_KINDS:
         return False
-    for index, token in enumerate(tokens):
-        if token == "-m" and index + 1 < len(tokens) and tokens[index + 1] == "commandkev.cli":
-            return True
-    return any(Path(token).name == "kev" for token in tokens)
+    expected = _EXPECTED_PROCESS_KIND.get()
+    return expected is None or kind == expected
+
+
+def _state_kind(state: dict[str, Any] | None) -> str:
+    """Return the state's server kind; old state files without ``kind`` are ``serve``."""
+    kind = (state or {}).get("kind")
+    return kind if kind in _SERVER_KINDS else "serve"
 
 
 def _state_is_managed(state: dict[str, Any] | None, port: int) -> bool:
@@ -272,7 +346,13 @@ def _state_is_managed(state: dict[str, Any] | None, port: int) -> bool:
     if state.get("port") != port:
         return False
     pid = state.get("pid")
-    return isinstance(pid, int) and _pid_alive(pid) and _is_commandkev_process(pid)
+    if isinstance(pid, bool) or not isinstance(pid, int) or not _pid_alive(pid):
+        return False
+    token = _EXPECTED_PROCESS_KIND.set(_state_kind(state))
+    try:
+        return _is_commandkev_process(pid)
+    finally:
+        _EXPECTED_PROCESS_KIND.reset(token)
 
 
 def _terminate(pid: int, *, force: bool) -> bool:
@@ -347,7 +427,86 @@ def _stop_process(pid: int, timeout: float, *, force: bool) -> tuple[str, bool]:
 # ---------------------------------------------------------------------------
 
 
+def _requested_kind(args: argparse.Namespace) -> str:
+    return "gui" if bool(getattr(args, "gui", False)) else "serve"
+
+
+def _gui_workspace(args: argparse.Namespace) -> str:
+    """Absolute GUI workspace root the child will use (GUI default is ``workspace``)."""
+    explicit = getattr(args, "workspace", None)
+    return str(Path(str(explicit or "workspace")).resolve())
+
+
+def _gui_url(args: argparse.Namespace) -> str:
+    return f"{_base_url(str(args.host), int(args.port))}/ui/"
+
+
+def _validate_up_options(args: argparse.Namespace) -> str | None:
+    """Return a user-facing error for an invalid option combination, else ``None``."""
+    if _requested_kind(args) != "gui":
+        given = [flag for dest, flag in _GUI_OPTIONS if getattr(args, dest, None) not in (None, [])]
+        if given:
+            return (
+                f"{', '.join(given)} require(s) --gui. "
+                "Add --gui to start the management GUI instead of `kev serve`."
+            )
+        return None
+    preset = getattr(args, "preset", None)
+    if preset:
+        return (
+            f"--gui cannot be combined with --preset {preset!r}. "
+            f"Use `kev up --gui --model preset:{preset}` instead."
+        )
+    conflicts = [
+        flag
+        for dest, flag in (("weights", "--weights"), ("cache_dir", "--cache-dir"))
+        if getattr(args, dest, None)
+    ]
+    if conflicts:
+        return (
+            f"--gui cannot be combined with {', '.join(conflicts)}. "
+            "Use `kev up --gui --model preset:<name>` (or a workspace model) instead."
+        )
+    if getattr(args, "backend", None) == "heuristic":
+        return (
+            "--gui cannot be combined with --backend heuristic. "
+            "Omit --model for a heuristic GUI, or use `kev up --gui --model preset:<name>`."
+        )
+    return None
+
+
 def _build_child_command(args: argparse.Namespace) -> list[str]:
+    if _requested_kind(args) == "gui":
+        command = [
+            sys.executable,
+            "-m",
+            "commandkev.cli",
+            "gui",
+            "--host",
+            str(args.host),
+            "--port",
+            str(int(args.port)),
+        ]
+        if getattr(args, "workspace", None):
+            command += ["--workspace", str(args.workspace)]
+        if getattr(args, "config", None):
+            command += ["--config", str(args.config)]
+        if getattr(args, "configs_dir", None):
+            command += ["--configs-dir", str(args.configs_dir)]
+        if getattr(args, "presets_dir", None):
+            command += ["--presets-dir", str(args.presets_dir)]
+        if getattr(args, "model", None):
+            command += ["--model", str(args.model)]
+        if getattr(args, "backend", None):
+            command += ["--backend", str(args.backend)]
+        if getattr(args, "mode", None):
+            command += ["--mode", str(args.mode)]
+        for allowed in getattr(args, "allow_host", None) or []:
+            command += ["--allow-host", str(allowed)]
+        if getattr(args, "max_upload_mb", None) is not None:
+            command += ["--max-upload-mb", str(float(args.max_upload_mb))]
+        return command
+
     command = [
         sys.executable,
         "-m",
@@ -494,6 +653,16 @@ def _error(command: str, message: str, *, port: int) -> CliResult:
     )
 
 
+def _kind_mismatch_error(port: int, running_kind: str, requested_kind: str) -> CliResult:
+    return _error(
+        "up",
+        f"A {running_kind} server is already running on port {port}, but `kev up` "
+        f"was asked to start {requested_kind}. Run `kev down --port {port}` first, "
+        "or choose a different `--port`.",
+        port=port,
+    )
+
+
 def _as_int(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
@@ -512,10 +681,27 @@ def _uptime_seconds(started_at: Any) -> float | None:
     return max(0.0, (datetime.now(UTC) - started).total_seconds())
 
 
+def _gui_host_warnings(args: argparse.Namespace) -> list[str]:
+    """Mirror the `kev gui` non-loopback bind warning in `kev up` warnings."""
+    if _requested_kind(args) != "gui":
+        return []
+    host = str(getattr(args, "host", "127.0.0.1"))
+    if host in _LOOPBACK_HOSTS:
+        return []
+    allowed = set(_LOOPBACK_HOSTS) | set(getattr(args, "allow_host", None) or [])
+    if host not in ("0.0.0.0", "::"):
+        allowed.add(host)
+    return [
+        f"binding the unauthenticated GUI to {host!r}. Anyone who can reach this port "
+        "can start jobs and manage models. Mutating /ui/api requests are only accepted "
+        f"for Host headers in {sorted(allowed)} (extend with --allow-host)."
+    ]
+
+
 def _mismatch_warnings(
     args: argparse.Namespace, state: dict[str, Any] | None, health: dict[str, Any] | None
 ) -> list[str]:
-    warnings: list[str] = []
+    warnings: list[str] = _gui_host_warnings(args)
     current_preset = (state or {}).get("preset")
     current_mode = (state or {}).get("mode") or (health or {}).get("mode")
     requested_preset = getattr(args, "preset", None)
@@ -527,9 +713,10 @@ def _mismatch_warnings(
             f"Run `kev down` then `kev up --preset {requested_preset}` to switch."
         )
     if requested_mode and current_mode and requested_mode != current_mode:
+        up_command = "kev up --gui" if _requested_kind(args) == "gui" else "kev up"
         warnings.append(
             f"Running server uses mode {current_mode!r}, not {requested_mode!r}. "
-            f"Run `kev down` then `kev up --mode {requested_mode}` to switch."
+            f"Run `kev down` then `{up_command} --mode {requested_mode}` to switch."
         )
     return warnings
 
@@ -537,13 +724,30 @@ def _mismatch_warnings(
 def _running_summary(
     args: argparse.Namespace,
     *,
+    kind: str,
     status: str,
     pid: int | None,
     state: dict[str, Any] | None,
     health: dict[str, Any] | None,
     log: Path | None,
     warnings: list[str],
+    workspace: str | None = None,
+    gui_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if kind == "gui":
+        gui_url: str | None = (state or {}).get(
+            "gui_url"
+        ) or f"{_base_url(str(args.host), int(args.port))}/ui/"
+        workspace = (
+            workspace
+            if workspace is not None
+            else (state or {}).get("workspace") or (gui_info or {}).get("workspace")
+        )
+        model: str | None = (state or {}).get("model")
+    else:
+        gui_url = None
+        workspace = None
+        model = None
     summary: dict[str, Any] = {
         "command": "up",
         "status": status,
@@ -551,10 +755,14 @@ def _running_summary(
         "host": args.host,
         "url": _base_url(args.host, int(args.port)),
         "pid": pid,
+        "kind": kind,
         "preset": (state or {}).get("preset"),
         "weights": getattr(args, "weights", None),
         "mode": (health or {}).get("mode") or (state or {}).get("mode"),
         "backend": (health or {}).get("backend") or (state or {}).get("backend"),
+        "workspace": workspace,
+        "gui_url": gui_url,
+        "model": model,
         "log_path": str(log) if log is not None else None,
         "warnings": warnings,
     }
@@ -564,8 +772,12 @@ def _running_summary(
 def _running_text(summary: dict[str, Any]) -> str:
     lines = [f"CommandKev: {summary['status']}"]
     lines.append(f"URL:     {summary['url']}")
+    if summary.get("gui_url"):
+        lines.append(f"GUI:     {summary['gui_url']}")
     if summary.get("pid") is not None:
         lines.append(f"PID:     {summary['pid']}")
+    if summary.get("workspace"):
+        lines.append(f"Workspace: {summary['workspace']}")
     if summary.get("backend"):
         lines.append(f"Backend: {summary['backend']} (mode={summary.get('mode')})")
     if summary.get("log_path"):
@@ -590,6 +802,10 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
     """Start the server in the background, idempotently, or report what is running."""
     port = int(args.port)
     host = str(args.host)
+    kind = _requested_kind(args)
+    option_error = _validate_up_options(args)
+    if option_error is not None:
+        return _error("up", option_error, port=port)
     if getattr(args, "preset", None) and getattr(args, "weights", None):
         return _error("up", "Pass either --preset or --weights, not both", port=port)
 
@@ -601,11 +817,15 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
     if _state_is_managed(state, port) and state is not None:
         pid = int(state["pid"])
         log = Path(state["log_path"]) if state.get("log_path") else log_path(port)
+        running_kind = _state_kind(state)
+        if running_kind != kind:
+            return _kind_mismatch_error(port, running_kind, kind)
         if health is not None:
             state = _update_state_from_health(port, health)
             warnings = _mismatch_warnings(args, state, health)
             summary = _running_summary(
                 args,
+                kind=running_kind,
                 status="running",
                 pid=pid,
                 state=state,
@@ -629,6 +849,7 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
                 warnings = _mismatch_warnings(args, state, health)
                 summary = _running_summary(
                     args,
+                    kind=running_kind,
                     status="running",
                     pid=pid,
                     state=state,
@@ -660,6 +881,7 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
         warnings = _mismatch_warnings(args, state, None)
         summary = _running_summary(
             args,
+            kind=running_kind,
             status="starting",
             pid=pid,
             state=state,
@@ -678,22 +900,34 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
         )
 
     if health is not None:
+        running_kind, gui_info = _detect_unmanaged_kind(host, port, health)
+        if running_kind != kind:
+            return _kind_mismatch_error(port, running_kind, kind)
         warnings = _mismatch_warnings(args, None, health)
         summary = _running_summary(
             args,
+            kind=running_kind,
             status="running (unmanaged)",
             pid=None,
             state=None,
             health=health,
             log=None,
             warnings=warnings,
+            workspace=(gui_info or {}).get("workspace"),
+            gui_info=gui_info,
         )
-        text = _append_warnings(
-            "CommandKev: running (unmanaged)\n"
-            f"URL:     {summary['url']}\n"
-            "This server was not started by `kev up`; existing process left untouched.",
-            warnings,
+        text_lines = [
+            "CommandKev: running (unmanaged)",
+            f"URL:     {summary['url']}",
+        ]
+        if summary.get("gui_url"):
+            text_lines.append(f"GUI:     {summary['gui_url']}")
+        if summary.get("workspace"):
+            text_lines.append(f"Workspace: {summary['workspace']}")
+        text_lines.append(
+            "This server was not started by `kev up`; existing process left untouched."
         )
+        text = _append_warnings("\n".join(text_lines), warnings)
         return CliResult(summary=summary, exit_code=0, text=text)
 
     if _port_in_use(host, port):
@@ -721,26 +955,30 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
         _remove_state(port)
 
     proc, log = _spawn_server(args)
-    _write_state(
-        port,
-        {
-            "pid": proc.pid,
-            "port": port,
-            "host": host,
-            "preset": getattr(args, "preset", None),
-            "mode": getattr(args, "mode", None),
-            "backend": getattr(args, "backend", None),
-            "started_at": datetime.now(UTC).isoformat(),
-            "log_path": str(log),
-            "cmdline": _build_child_command(args),
-        },
-    )
+    payload: dict[str, Any] = {
+        "pid": proc.pid,
+        "port": port,
+        "host": host,
+        "kind": kind,
+        "preset": getattr(args, "preset", None),
+        "mode": getattr(args, "mode", None),
+        "backend": getattr(args, "backend", None),
+        "started_at": datetime.now(UTC).isoformat(),
+        "log_path": str(log),
+        "cmdline": _build_child_command(args),
+    }
+    if kind == "gui":
+        payload["workspace"] = _gui_workspace(args)
+        payload["gui_url"] = _gui_url(args)
+        payload["model"] = getattr(args, "model", None)
+    _write_state(port, payload)
 
     if no_wait:
         state = read_server_state(port)
         warnings = _mismatch_warnings(args, state, None)
         summary = _running_summary(
             args,
+            kind=kind,
             status="starting",
             pid=proc.pid,
             state=state,
@@ -771,6 +1009,7 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
         state = _update_state_from_health(port, health)
         summary = _running_summary(
             args,
+            kind=kind,
             status="running",
             pid=proc.pid,
             state=state,
@@ -805,6 +1044,7 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
     warnings = _mismatch_warnings(args, state, None)
     summary = _running_summary(
         args,
+        kind=kind,
         status="starting",
         pid=proc.pid,
         state=state,
@@ -861,13 +1101,14 @@ def cmd_down(args: argparse.Namespace) -> CliResult:
         return _down_unmanaged_or_stopped(port)
 
     pid = int(state["pid"])
+    kind = _state_kind(state)
     if not _state_is_managed(state, port):
         _remove_state(port)
         return _down_unmanaged_or_stopped(
             port,
             note=(
                 f"Removed stale state file for port {port}: PID {pid} is not a live "
-                "CommandKev serve process for this port."
+                "CommandKev process for this port."
             ),
         )
 
@@ -879,6 +1120,7 @@ def cmd_down(args: argparse.Namespace) -> CliResult:
                 "status": "error",
                 "port": port,
                 "pid": pid,
+                "kind": kind,
                 "outcome": outcome,
                 "error": "process still running after SIGKILL",
                 "log_path": str(log_path(port)),
@@ -898,6 +1140,7 @@ def cmd_down(args: argparse.Namespace) -> CliResult:
             "status": "stopped",
             "port": port,
             "pid": pid,
+            "kind": kind,
             "outcome": outcome,
         },
         exit_code=0,
@@ -919,6 +1162,8 @@ def _status_summary(
     metrics: dict[str, Any] | None,
     hook: dict[str, str | None],
     managed: bool,
+    kind: str | None = None,
+    gui_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     port = int(args.port)
     data = metrics or {}
@@ -942,12 +1187,23 @@ def _status_summary(
     started_at = (state or {}).get("started_at") if show_state else None
     preset = (state or {}).get("preset") if show_state else None
     log = Path(state["log_path"]) if show_state and state.get("log_path") else log_path(port)
+    running_kind = kind if kind in _SERVER_KINDS else _state_kind(state)
+    workspace = ((state or {}).get("workspace") if show_state else None) or (gui_info or {}).get(
+        "workspace"
+    )
+    gui_url = None
+    model = (state or {}).get("model") if show_state else None
+    if running_kind == "gui":
+        gui_url = ((state or {}).get("gui_url") if show_state else None) or (
+            f"{_base_url(args.host, port)}/ui/"
+        )
     return {
         "command": "status",
         "status": status,
         "port": port,
         "host": args.host,
         "url": _base_url(args.host, port),
+        "kind": running_kind,
         "pid": pid,
         "uptime_seconds": _uptime_seconds(started_at),
         "managed": managed,
@@ -955,6 +1211,9 @@ def _status_summary(
         or ((state or {}).get("backend") if show_state else None),
         "mode": (health or {}).get("mode") or ((state or {}).get("mode") if show_state else None),
         "preset": preset,
+        "workspace": workspace,
+        "gui_url": gui_url,
+        "model": model,
         "backbone_id": (health or {}).get("backbone_id"),
         "loaded_heads": list((health or {}).get("loaded_heads") or []),
         "active_sessions": _as_int((health or {}).get("active_sessions")),
@@ -1000,6 +1259,10 @@ def _status_text(summary: dict[str, Any]) -> str:
     uptime = summary.get("uptime_seconds")
     uptime_text = f" (uptime {uptime:.0f}s)" if isinstance(uptime, (int, float)) else ""
     lines.append(f"URL:     {summary['url']}")
+    if summary.get("gui_url"):
+        lines.append(f"GUI:     {summary['gui_url']}")
+    if summary.get("workspace"):
+        lines.append(f"Workspace: {summary['workspace']}")
     if summary.get("pid") is not None:
         lines.append(f"PID:     {summary['pid']}{uptime_text}")
     lines.append(
@@ -1045,9 +1308,16 @@ def cmd_status(args: argparse.Namespace) -> CliResult:
     port = int(args.port)
     state = read_server_state(port)
     health = probe_health(str(args.host), port)
+    managed = _state_is_managed(state, port)
+    gui_info = None
+    if managed:
+        kind = _state_kind(state)
+    elif health is not None:
+        kind, gui_info = _detect_unmanaged_kind(str(args.host), port, health)
+    else:
+        kind = "serve"
     metrics = probe_metrics(str(args.host), port) if health is not None else None
     hook = summarize_hook_status(read_hook_status())
-    managed = _state_is_managed(state, port)
 
     if health is not None:
         status = "running" if managed else "running (unmanaged)"
@@ -1070,6 +1340,8 @@ def cmd_status(args: argparse.Namespace) -> CliResult:
         metrics=metrics,
         hook=hook,
         managed=managed,
+        kind=kind,
+        gui_info=gui_info,
     )
     return CliResult(summary=summary, exit_code=exit_code, text=_status_text(summary))
 
@@ -1144,12 +1416,49 @@ def register_subparsers(
     p_up = subparsers.add_parser(
         "up", parents=[common], help="Start the CommandKev server in the background"
     )
-    p_up.add_argument("--preset", default=None, help="Official preset name")
-    p_up.add_argument("--weights", default=None, help="Optional model.safetensors path")
+    p_up.add_argument(
+        "--gui",
+        action="store_true",
+        help="Start the management GUI and API (`kev gui`) in the background instead of `kev serve`",
+    )
+    p_up.add_argument("--preset", default=None, help="Official preset name (serve only)")
+    p_up.add_argument(
+        "--weights", default=None, help="Optional model.safetensors path (serve only)"
+    )
     p_up.add_argument("--config", default=None, help="YAML ServeConfig path")
-    p_up.add_argument("--cache-dir", default=None, help="Override preset cache directory")
+    p_up.add_argument(
+        "--cache-dir", default=None, help="Override preset cache directory (serve only)"
+    )
     p_up.add_argument("--backend", choices=["auto", "mlx", "torch", "heuristic"], default=None)
     p_up.add_argument("--mode", choices=["active", "shadow"], default=None)
+    p_up.add_argument(
+        "--workspace",
+        default=None,
+        help="GUI workspace root for datasets/models/jobs (requires --gui)",
+    )
+    p_up.add_argument(
+        "--model",
+        default=None,
+        help="GUI startup model id, e.g. 'preset:qwen3-0.6b' (requires --gui)",
+    )
+    p_up.add_argument(
+        "--presets-dir", default=None, help="GUI read-only pretrained presets dir (requires --gui)"
+    )
+    p_up.add_argument(
+        "--configs-dir", default=None, help="GUI training config presets dir (requires --gui)"
+    )
+    p_up.add_argument(
+        "--allow-host",
+        action="append",
+        default=None,
+        help="Extra Host header accepted for GUI mutating requests (repeatable, requires --gui)",
+    )
+    p_up.add_argument(
+        "--max-upload-mb",
+        type=float,
+        default=None,
+        help="GUI upload limit in MiB (default 64, requires --gui)",
+    )
     p_up.add_argument("--host", default="127.0.0.1")
     p_up.add_argument("--port", type=int, default=8081)
     p_up.add_argument("--wait-timeout", type=float, default=180.0)
