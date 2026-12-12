@@ -64,6 +64,14 @@ kev gui
 
 Open http://127.0.0.1:8081/ui/. The **Models** tab can pull official presets with one click (no `kev pull` needed). Training config presets (YAML) use `./configs` when present, fall back to the package-bundled presets otherwise, and can be pointed at another directory with `--configs-dir`.
 
+Run the same GUI in the background with `kev up --gui` (`--workspace`, `--model`, `--presets-dir`, `--configs-dir`, `--allow-host`, `--max-upload-mb` are accepted). `kev status` shows its URL and workspace, and `kev down` stops it (`serve` and `gui` cannot share a port):
+
+```bash
+kev up --gui --model preset:qwen3-0.6b
+kev status
+kev down
+```
+
 - Step-by-step tutorial: [English](docs/tutorial/gui.en.md) / [日本語](docs/tutorial/gui.ja.md)
 
 ---

@@ -110,6 +110,16 @@ kev serve                                        # without a model (heuristic) y
 
 The default port is `8081`. `kev up` / `kev status` / `kev down` track state per port. The GUI (`kev gui`) serves the same `/v1/kev/*`, so you can also connect to the model selected in the GUI.
 
+Start the GUI in the background with `kev up --gui`. The GUI options (`--workspace` / `--model` / `--presets-dir` / `--configs-dir` / `--allow-host` / `--max-upload-mb`) are passed through:
+
+```bash
+kev up --gui --model preset:qwen3-0.6b   # GUI + /v1/kev/* in the background
+kev status                                # shows the GUI URL and workspace
+kev down                                  # stops either serve or gui
+```
+
+`serve` and `gui` cannot share a port. Starting one while the other is running is an error, so run `kev down` first or change `--port`.
+
 ### 3-2. Check with `curl`
 
 ```bash
