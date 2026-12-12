@@ -1000,6 +1000,7 @@ export const ModelsView = {
   openRow: null,
   drawerBusy: false,
   drawerLoading: false,
+  drawerLoadToken: 0,
   pendingDrawerRefresh: false,
   switchTarget: null,
   switchStarted: null,
@@ -1018,6 +1019,7 @@ export const ModelsView = {
     this.openRow = null;
     this.drawerBusy = false;
     this.drawerLoading = false;
+    this.drawerLoadToken += 1;
     this.pendingDrawerRefresh = false;
     this.busySwitch = false;
     this.switchTarget = null;
@@ -1225,6 +1227,8 @@ export const ModelsView = {
   },
 
   async openDrawer(ctx, row) {
+    const token = this.drawerLoadToken + 1;
+    this.drawerLoadToken = token;
     this.openDrawerId = row.id;
     this.openRow = row;
     this.drawerLoading = true;
@@ -1233,7 +1237,7 @@ export const ModelsView = {
       try { model = await api("GET", modelPath(row.id)); } catch (_) { model = row.model; }
     }
     if (!this.root || this.openDrawerId !== row.id) {
-      this.drawerLoading = false;
+      if (token === this.drawerLoadToken) this.drawerLoading = false;
       return;
     }
     const serving = ctx.store.serving?.model_id === row.id;
@@ -1336,7 +1340,7 @@ export const ModelsView = {
         }
       },
     });
-    this.drawerLoading = false;
+    if (token === this.drawerLoadToken) this.drawerLoading = false;
   },
 
   assignConfig(ctx, model) {
