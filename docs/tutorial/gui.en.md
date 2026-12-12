@@ -90,7 +90,7 @@ Home answers "what is happening right now" on one screen.
 
 ### Live KPIs (`GET /v1/kev/metrics`)
 
-Four cards refresh every 2.5 seconds. If fetching the metrics fails, only the cards degrade; the rest of the page keeps working.
+Four cards refresh every 2.5 seconds. Values are measured even while `heuristic` is serving; a metric with no requests yet, or a failed metrics fetch, shows "—". A fetch failure never stops the rest of the page.
 
 1. **Token reduction**: the reduction from `tokens_in` to `tokens_out`, and the number of tokens saved
 2. **Inference latency**: `kev_latency_p50_ms` / `kev_latency_p95_ms`
@@ -120,7 +120,7 @@ Pressing a scenario chip fills the form and immediately runs `score_spans`.
 2. **Noisy grep output**: only the relevant source hits survive from a large set of doc / config matches.
 3. **Repeated error**: sending the same error in one session returns a Guard v2 Soft Nudge on the third run. **Run 3 times (reproduce the nudge)** does this for you, and you can watch the consecutive count (1/3 → 3/3) and reset the session.
 
-The form accepts `intent` / `token_budget` / `source_type` as well as `tool_name` / `is_error` / `session_id`.
+The form accepts `intent` / `token_budget` / `source_type` / `tool_name` / `is_error`. `session_id` and `update_session` are under **Advanced options**.
 
 After running, a **Before / After two-column comparison** appears:
 
@@ -247,13 +247,17 @@ Clip:
 
 Official presets and workspace models live in **one deduplicated list**. Filter chips switch between **All**, **Official presets** and **Local / Imported**.
 
-- State and action share one column: `Serving` / `Pulling…` / `Ready` (**Use**) / `Not downloaded` (**Pull**).
+Above the list are the **Inference backend** selector (`auto` / `mlx` / `torch`), **Return to heuristic** (releases the loaded model), and **+ Import weights (Colab etc.)**.
+
+- State and action share one "Status / Actions" column: `Serving` / `Pulling…` / `Ready` (**Use**) / `Not downloaded` (**Pull**).
+- The "Evaluation metrics" column shows `recall_at_budget` / `guard_f1` / `guard_fpr` / `span_ece` for side-by-side comparison.
+- Workspace models that are training, failed or incomplete show their status (`training` / `failed` / `incomplete`) and never a Pull button. Only not-downloaded official presets can be pulled.
 - **While a model switch is in progress, every Use button is disabled** so it cannot be double-clicked.
-- Pulling and switching show an inline progress banner (elapsed time plus a link to the job).
+- Pulling and switching show an inline progress banner (elapsed time plus a link to the job). A failed background load shows an error banner with `serving.switch.error`.
 - Clicking a row opens the **right slide-in details drawer**: model metadata, head temperature / recommended thresholds, the loss curve, eval / calibration / bench results, training-template assignment and deletion.
 - Clicking a not-downloaded official preset shows its catalog information and a Pull button in the drawer, without calling the model detail endpoint.
 
-Press **Use** in the row (or in the drawer) to switch the serving model. Here we choose the official preset `commandkev-multilang-v0.1/qwen3-0.6b`.
+Press **Use** in the row (or in the drawer) to switch the serving model. The selected backend is used for the switch. Here we choose the official preset `commandkev-multilang-v0.1/qwen3-0.6b`.
 
 ![Switch confirmation](assets/en/12-inference-switch-confirm.png)
 
@@ -262,6 +266,7 @@ About switching:
 - While switching, requests are answered by the heuristic fallback (Fail-Open, `fallback_reason: "switching"`). The API never goes down.
 - The old model is released before the new one is loaded, so memory is not used twice.
 - All sessions are reset on switch.
+- **Return to heuristic** releases the loaded model and returns to the heuristic backend (all sessions are reset).
 
 ![Serving model](assets/en/13-inference-model.png)
 
@@ -351,7 +356,7 @@ To wire CommandKev into your own agent (Python client, sample agent loop, Claude
 | First training / inference is very slow | The Qwen backbone is being downloaded for the first time. Follow the progress in the job log |
 | Actions fail with `403` | The GUI checks the `Host` header and `Origin`. If you access it by a name other than `127.0.0.1` / `localhost`, start it with `--allow-host <name>` |
 | A job ends as `failed` | Open the job in the Jobs screen and read the end of the `stderr` log. The executed commands are shown, so you can reproduce it with the CLI |
-| Home KPIs stay at "—" | No real model is selected (`heuristic`). Press **Enable qwen3-0.6b (Recommended)** in the hero banner |
+| Home KPIs stay at "—" | There are no requests yet, or the metrics fetch failed. Run the Playground or check `curl http://127.0.0.1:8081/v1/kev/metrics`. Even under `heuristic`, measured values appear once requests exist |
 | Presets missing from the model list | Check that `kev pull qwen3-0.6b` was run. Start with `kev gui --model preset:qwen3-0.6b`, or point `--presets-dir` at the preset folder |
 | Import fails with a SHA-256 error | Make sure `model.safetensors` and `model.head_meta.json` come from the same (calibrated) run. `best.safetensors` cannot be used |
 

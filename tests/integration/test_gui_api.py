@@ -302,12 +302,12 @@ def test_every_ui_string_has_an_english_translation() -> None:
     scripts = [p for p in sorted(STATIC_DIR.glob("*.js")) if p.name != "i18n.js"]
     for path in scripts:
         used |= set(re.findall(r'\bt\("((?:[^"\\]|\\.)*)"', path.read_text(encoding="utf-8")))
-    used |= {
-        lbl
-        for lbl in re.findall(
-            r'data-tab="\w+">([^<]+)<', (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        )
-    }
+    index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    used |= set(re.findall(r'data-tab="\w+">([^<]+)<', index_html))
+    # Section labels and the like are translated through data-i18n.
+    used |= set(re.findall(r'data-i18n="([^"]+)"', index_html))
+    # kvList translates its object keys at render time, so they are not t("...") literals.
+    used |= {"構造", "作成元", "状態", "作成日時", "種別", "作成", "開始", "終了", "対象"}
     assert used, "no t() calls found"
     assert sorted(used - keys) == []
     # No Japanese literal may bypass t(); i18n.js is the dictionary itself.
@@ -320,6 +320,34 @@ def test_every_ui_string_has_an_english_translation() -> None:
                     path.name,
                     match.group(0),
                 )
+
+
+def test_home_kpis_use_measured_values_not_fixed_latency() -> None:
+    views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
+    assert "1.2 ms" not in views
+    assert 't("モデル有効化後に計測開始")' not in views
+    assert 'const dash = "—";' in views
+    assert "hasRequests ?" in views
+    assert "hasTokens ?" in views
+
+
+def test_models_restores_metrics_column_and_backend_controls() -> None:
+    views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
+    assert 't("評価指標")' in views
+    assert '${t("状態")} / ${t("操作")}' in views
+    assert 't("heuristic に戻す")' in views
+    assert 't("推論バックエンド")' in views
+    assert 't("取込: {origin}"' in views
+    # Only official preset pulls may be shown as "Pulling"; train/eval/bench are not pulls.
+    assert 'job.kind === "preset.pull"' in views
+
+
+def test_playground_keeps_update_session_option() -> None:
+    views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
+    assert 't("セッション更新")' in views
+    assert "update_session: Boolean(this.updateSession?.checked)" in views
+    # Unknown scenario keys from later Issues fall back to the key as the label.
+    assert "default: return key;" in views
 
 
 def test_playground_scenarios_compress_and_keep_protected_spans(
