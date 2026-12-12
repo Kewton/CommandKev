@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ssl
 import sys
+import urllib.error
 
 import pytest
 
@@ -36,15 +37,38 @@ class _FakeResponse:
 
 class _SpyContext:
     def __init__(self) -> None:
-        self.loaded: list[str] = []
+        self.calls: list[tuple[str | None, str | None]] = []
 
-    def load_verify_locations(self, cafile: str) -> None:
-        self.loaded.append(cafile)
+    def load_verify_locations(
+        self,
+        cafile: str | None = None,
+        capath: str | None = None,
+        cadata: str | None = None,
+    ) -> None:
+        self.calls.append((cafile, capath))
 
 
 def _clear_ca_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+
+def _wrap_cert_error() -> urllib.error.URLError:
+    return urllib.error.URLError(
+        ssl.SSLCertVerificationError(
+            "CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate"
+        )
+    )
+
+
+def _non_certificate_errors() -> list[BaseException]:
+    return [
+        urllib.error.URLError(ConnectionRefusedError("connection refused")),
+        urllib.error.HTTPError("https://example.invalid", 404, "Not Found", {}, None),
+        presets.PresetIntegrityError(
+            "SHA-256 mismatch for https://example.invalid/CERTIFICATE_VERIFY_FAILED.pem"
+        ),
+    ]
 
 
 def test_download_uses_certifi_ca_when_default_context_is_empty(
@@ -121,19 +145,22 @@ def test_create_ssl_context_adds_certifi_ca(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(ssl, "create_default_context", lambda: spy)
 
     assert tls.create_ssl_context() is spy
-    assert spy.loaded == [certifi.where()]
+    assert spy.calls == [(certifi.where(), None)]
 
 
+@pytest.mark.parametrize("env_var", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
 def test_create_ssl_context_prefers_user_ca_settings(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path, env_var: str
 ) -> None:
+    _clear_ca_env(monkeypatch)
     spy = _SpyContext()
     monkeypatch.setattr(ssl, "create_default_context", lambda: spy)
-    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "ca.pem"))
-    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    ca_path = str(tmp_path / "ca")
+    monkeypatch.setenv(env_var, ca_path)
 
+    expected = (ca_path, None) if env_var == "SSL_CERT_FILE" else (None, ca_path)
     assert tls.create_ssl_context() is spy
-    assert spy.loaded == []
+    assert spy.calls == [expected]
 
 
 def test_create_ssl_context_without_certifi(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,13 +170,47 @@ def test_create_ssl_context_without_certifi(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setitem(sys.modules, "certifi", None)
 
     assert tls.create_ssl_context() is spy
-    assert spy.loaded == []
+    assert spy.calls == []
 
 
-def test_doctor_head_ok_uses_ssl_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    sentinel = object()
-    monkeypatch.setattr(tls, "create_ssl_context", lambda: sentinel)
-    captured: dict[str, object] = {}
+def test_is_certificate_error_accepts_wrapped_ssl_error() -> None:
+    assert tls.is_certificate_error(_wrap_cert_error()) is True
+
+
+@pytest.mark.parametrize(
+    "exc", _non_certificate_errors(), ids=["url-error", "http-error", "integrity-error"]
+)
+def test_is_certificate_error_rejects_other_errors(exc: BaseException) -> None:
+    assert tls.is_certificate_error(exc) is False
+
+
+@pytest.mark.parametrize(
+    "exc", _non_certificate_errors(), ids=["url-error", "http-error", "integrity-error"]
+)
+def test_download_verified_preserves_other_errors(
+    exc: BaseException, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _clear_ca_env(monkeypatch)
+
+    def raise_exc(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr("urllib.request.urlopen", raise_exc)
+    dest = tmp_path / "model.safetensors"
+
+    with pytest.raises(type(exc)) as raised:
+        presets._download_verified("https://example.invalid/model.safetensors", dest, "0" * 64)
+
+    assert raised.value is exc
+    assert not dest.exists()
+
+
+def test_doctor_head_ok_uses_certifi_ca(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_ca_env(monkeypatch)
+    monkeypatch.setattr(
+        ssl, "create_default_context", lambda: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    )
+    captured: dict[str, ssl.SSLContext] = {}
 
     def fake_urlopen(request, timeout=None, context=None):
         captured["context"] = context
@@ -158,16 +219,31 @@ def test_doctor_head_ok_uses_ssl_context(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
     assert doctor._head_ok("https://example.invalid") is True
-    assert captured["context"] is sentinel
+    assert captured["context"] is not None
+    assert captured["context"].get_ca_certs()
 
 
 def test_doctor_head_ok_swallows_certificate_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def raise_cert_error(*args, **kwargs):
-        raise ssl.SSLCertVerificationError(
-            "CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate"
-        )
+        raise _wrap_cert_error()
 
     monkeypatch.setattr("urllib.request.urlopen", raise_cert_error)
+
+    assert doctor._head_ok("https://example.invalid") is False
+
+
+def test_doctor_head_ok_survives_broken_ssl_cert_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    pem = tmp_path / "broken.pem"
+    pem.write_text("not a certificate")
+    monkeypatch.setenv("SSL_CERT_FILE", str(pem))
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    def fake_urlopen(request, timeout=None, context=None):
+        return _FakeResponse(b"", status=200)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
     assert doctor._head_ok("https://example.invalid") is False
 
@@ -175,10 +251,10 @@ def test_doctor_head_ok_swallows_certificate_error(monkeypatch: pytest.MonkeyPat
 def test_pull_reports_certificate_guidance_without_traceback(
     monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _clear_ca_env(monkeypatch)
+
     def raise_cert_error(*args, **kwargs):
-        raise ssl.SSLCertVerificationError(
-            "CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate"
-        )
+        raise _wrap_cert_error()
 
     monkeypatch.setattr("urllib.request.urlopen", raise_cert_error)
 
@@ -187,6 +263,7 @@ def test_pull_reports_certificate_guidance_without_traceback(
 
     assert rc == 1
     assert "Cannot verify the HTTPS certificate" in captured.err
+    assert "<urlopen error" not in captured.err
     assert "Traceback" not in captured.err
     assert "Traceback" not in captured.out
 
@@ -194,10 +271,11 @@ def test_pull_reports_certificate_guidance_without_traceback(
 def test_serve_reports_certificate_guidance_without_traceback(
     monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.chdir(tmp_path)
+    _clear_ca_env(monkeypatch)
+
     def raise_cert_error(*args, **kwargs):
-        raise ssl.SSLCertVerificationError(
-            "CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate"
-        )
+        raise _wrap_cert_error()
 
     monkeypatch.setattr("urllib.request.urlopen", raise_cert_error)
 
@@ -206,5 +284,6 @@ def test_serve_reports_certificate_guidance_without_traceback(
 
     assert rc == 1
     assert "Cannot verify the HTTPS certificate" in captured.err
+    assert "<urlopen error" not in captured.err
     assert "Traceback" not in captured.err
     assert "Traceback" not in captured.out
