@@ -26,7 +26,7 @@ uv tool install 'commandkev[mlx,server]'
 uv tool install 'commandkev[torch,server]'
 ```
 
-`server` brings the FastAPI / uvicorn server and `mlx` or `torch` brings the inference backend. Extra names match [`pyproject.toml`](https://github.com/Kewton/CommandKev/blob/main/pyproject.toml).
+`server` brings the FastAPI / uvicorn server and `mlx` or `torch` brings the inference backend. Extra names match [`pyproject.toml`](https://github.com/Kewton/CommandKev/blob/main/pyproject.toml). Training your own model adds the `train` extra only when you need `datasets` (the public SWE corpus); see [Training & Advanced CLI](#training--advanced-cli-kev).
 
 Check the environment with:
 
@@ -169,33 +169,37 @@ Measured end-to-end on **SWE-bench Verified 24 tasks** (`oMLX 0.8.5`, `Qwen4-35B
 
 ## Training & Advanced CLI (`kev`)
 
+You can train the small PHOTON-inspired adapter and the signal heads on your own data. The backbone stays frozen; the weights you produce are a few MB and load on both MLX and PyTorch without conversion.
+
+| Environment | GUI | CLI |
+| :--- | :--- | :--- |
+| Mac (Apple Silicon, MLX) | `kev gui` **Train** tab | `kev extract` → `kev train` → `kev calibrate` → `kev eval` / `kev bench` |
+| NVIDIA GPU (Linux / Windows, PyTorch CUDA) | `kev gui` **Train** tab | same, with `--backend torch` |
+| Google Colab (T4 / L4 / A100) | Train on Colab, then **+ Import weights** in the GUI | run the CLI in the Colab notebook |
+
+**Extras.** Synthetic data and your own traces train with `commandkev[mlx,server]` (Mac) or `commandkev[torch,server]` (NVIDIA / CPU). Add `train` (which brings `datasets`) only for the public SWE corpus. On Colab, install `commandkev[train]` and reuse Colab's CUDA PyTorch; `server` is not needed.
+
+**Minimal CLI example.** Without `--config`, `kev train` uses the built-in dummy config, so this runs from a PyPI install with no download. For real backbones, extract the bundled YAMLs and pass `--config` (see the guides below).
+
 ```bash
-# 1. Extract leak-free (task_id-grouped) train/val datasets from traces + git diff
-#    (supports --exclude-tasks-file / --exclude-task-ids to guard against benchmark contamination;
-#     omit --traces to generate deterministic synthetic traces)
-uv run kev extract --synthetic 24 --out-dir /tmp/kev_data --val-ratio 0.25 --group-key task_id
-
-# 2. Train PHOTON-inspired Adapter + SpanScorerHead + GuardHead (with Backbone Feature Cache)
-#    (use configs/preset_qwen3_0.6b.yaml, preset_qwen3.5_0.8b.yaml, or preset_qwen3.5_4b.yaml for real models)
-uv run kev train --config configs/train_default.yaml --data-dir /tmp/kev_data --out-dir /tmp/kev_ckpt --backend auto
-
-# 3. Calibrate Temperature Scaling on validation set (updates model.head_meta.json)
-uv run kev calibrate --weights /tmp/kev_ckpt/model.safetensors --config configs/train_default.yaml --data-dir /tmp/kev_data
-
-# 4. Evaluate Recall@Budget, Guard FPR/TPR/F1, ECE, NLL, and p50/p95 latency
-uv run kev eval --weights /tmp/kev_ckpt/model.safetensors --config configs/train_default.yaml --data-dir /tmp/kev_data --budget 500
-
-# 5. Benchmark live forward pass latency
-uv run kev bench --weights /tmp/kev_ckpt/model.safetensors --config configs/train_default.yaml --num-runs 20 --num-spans 16
-
-# 6. Serve `/v1/kev/*` standalone (or shadow mode for initial production validation)
-#    (or use `uv run kev gui` for the browser GUI + API; see "Local GUI" below)
-uv run kev serve --config configs/serve_default.yaml --weights /tmp/kev_ckpt/model.safetensors --mode shadow --port 8081
-
-# 7. Build and audit a multi-language corpus (Source A MIT/Apache-2.0 SWE traces + Source B non-destructive git replay)
-uv run kev corpus build --out-dir workspace/datasets/corpus_400 --public-swe-resolved 200 --public-swe-unresolved 100 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
-uv run kev corpus stats --corpus-dir workspace/datasets/corpus_400 --exclude-tasks-file workspace/datasets/exclude_swebench_verified.txt
+kev extract --synthetic 24 --out-dir /tmp/kev_data --val-ratio 0.25 --group-key task_id
+kev train --data-dir /tmp/kev_data --out-dir /tmp/kev_ckpt --backend auto --epochs 3
+kev calibrate --weights /tmp/kev_ckpt/model.safetensors --data-dir /tmp/kev_data --backend auto
+kev eval --weights /tmp/kev_ckpt/model.safetensors --data-dir /tmp/kev_data --budget 500 --backend auto
+kev bench --weights /tmp/kev_ckpt/model.safetensors --num-runs 3 --num-spans 8 --backend auto
 ```
+
+**Train on Colab and use it locally.** The detailed walkthrough is in the [Colab guide](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md) ([日本語](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.ja.md) / [English](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.en.md)):
+
+1. Prepare training data and put it on Google Drive (create it locally and upload it, or run `kev extract` / `kev corpus build` inside Colab). If you build a corpus, train on its `repo_stratified_task_split/` directory, not the parent folder.
+2. Install CommandKev in Colab with `commandkev[train]`; Colab's CUDA PyTorch is reused and `server` is not needed.
+3. Run `kev train` → `kev calibrate` → (optionally) `kev eval`, saving the run to Drive.
+4. Download the `model.safetensors` and `model.head_meta.json` produced after calibration, plus the generated `serve_config.yaml` used by `kev up --config` in step 5.
+5. Use them locally: **+ Import weights (Colab etc.)** in `kev gui`, or `kev up --weights ... --config ...` (`kev serve` works the same way).
+
+Carry back only the small adapter and head weights (a few MB); the local Kev fetches the backbone from Hugging Face. Pair `model.safetensors` with the `model.head_meta.json` written by the same `kev calibrate` run (`best.safetensors` plus `model.head_meta.json` fails the SHA-256 check). Keep Colab and the local install on the same version (`<version>`).
+
+**Full guides** — installation extras, choosing data, training and calibrating on Mac / NVIDIA GPU, using the weights, and comparing against the official preset: [English](https://github.com/Kewton/CommandKev/blob/main/docs/training.en.md) / [日本語](https://github.com/Kewton/CommandKev/blob/main/docs/training.ja.md).
 
 ---
 
@@ -256,7 +260,7 @@ Every `.safetensors` artifact is saved atomically alongside `<stem>.head_meta.js
 
 - **AI Agent Integration (Startup)**: See [docs/agent_integration.en.md](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.en.md) ([日本語](https://github.com/Kewton/CommandKev/blob/main/docs/agent_integration.ja.md)) for the 5-minute quickstart, the Fail-Open Python client (`commandkev.client`: standard-library HTTP, `pydantic` schema validation), the LLM-free sample loop (`examples/agent_loop.py`) and Claude Code hooks (`examples/claude_code_hooks/`).
 - **CommandInfer Integration**: See [docs/commandinfer_integration.md](https://github.com/Kewton/CommandKev/blob/main/docs/commandinfer_integration.md) for the 3-file integration guide (FastAPI sub-router mount with shared `asyncio.Semaphore` and sidecar launch for `CommandInfer`).
-- **Google Colab Training & MLX Weight Transfer**: Open the [1-click Colab quickstart notebook](https://colab.research.google.com/github/Kewton/CommandKev/blob/main/notebooks/colab_quickstart.ipynb) for the official preset demo and the full extract → train → calibrate → eval → download pipeline, or see [docs/colab_training.md](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
+- **Google Colab Training & MLX Weight Transfer**: Open the [1-click Colab quickstart notebook](https://colab.research.google.com/github/Kewton/CommandKev/blob/main/notebooks/colab_quickstart.ipynb) for the official preset demo and the full extract → train → calibrate → eval → download pipeline, or see the [Colab guide](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.md) ([日本語](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.ja.md) / [English](https://github.com/Kewton/CommandKev/blob/main/docs/colab_training.en.md)) for T4 / L4 / A100 training with Google Drive Feature Cache persistence, zero-conversion weight carry-back to Apple Silicon (MLX), and `colab-mcp` usage.
 
 ---
 
