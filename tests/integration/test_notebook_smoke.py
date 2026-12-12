@@ -338,6 +338,11 @@ def test_notebook_sample_traces_falls_back_without_overwriting_the_form(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
+
+    def older_cli_help() -> str:
+        return "usage: kev [-h] ..."
+
+    notebook_ns["kev_help_text"] = older_cli_help
     notebook_ns.update(
         {
             "DATA_MODE": "sample_traces",
@@ -356,6 +361,36 @@ def test_notebook_sample_traces_falls_back_without_overwriting_the_form(
     assert data_dir.name == "synthetic"
     assert data_dir.parent.is_dir()
     assert "switching to synthetic data" in capsys.readouterr().out
+
+
+def test_notebook_sample_traces_uses_the_installed_cli(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run_kev(*args: Any, check: bool = True) -> Any:
+        calls.append(tuple(str(arg) for arg in args))
+        return notebook_ns["CommandResult"](returncode=0, stdout="{}")
+
+    notebook_ns["run_kev"] = fake_run_kev
+    notebook_ns.update(
+        {
+            "DATA_MODE": "sample_traces",
+            "CONFIG_PRESET": "train_default.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 4,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": False,
+        }
+    )
+    _exec_cell(notebook_ns, notebook, "part2")
+
+    assert notebook_ns["data_mode"] == "sample_traces"
+    assert Path(notebook_ns["DATA_DIR"]).name == "sample_traces"
+    traces_path = Path(notebook_ns["WORK_ROOT"]) / "data" / "sample_traces.jsonl"
+    assert traces_path.is_file()
+    assert calls[0][:3] == ("extract", "--traces", str(traces_path))
 
 
 def test_run_command_terminates_the_child_on_interrupt(
