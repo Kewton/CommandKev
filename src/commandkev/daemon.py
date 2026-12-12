@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,12 @@ _GUI_OPTIONS: tuple[tuple[str, str], ...] = (
 )
 
 _LAUNCHED: dict[int, subprocess.Popen] = {}
+# Kind declared by the state file currently being checked. `_state_is_managed`
+# sets it so `_is_commandkev_process` can reject a PID reused across serve/gui
+# without probing the process twice.
+_EXPECTED_PROCESS_KIND: ContextVar[str | None] = ContextVar(
+    "commandkev_expected_process_kind", default=None
+)
 
 
 # ---------------------------------------------------------------------------
@@ -313,10 +320,18 @@ def _is_commandkev_process(pid: int) -> bool:
     with either ``-m commandkev.cli`` (exact module, not a substring) or a ``kev``
     executable (exact basename). Hook processes and unrelated servers such as an
     interpreter living under a ``commandkev/`` directory do not match.
+
+    When :func:`_state_is_managed` knows the kind the state file declares, it sets
+    ``_EXPECTED_PROCESS_KIND`` so a PID reused across ``serve`` and ``gui`` does
+    not match.
     """
     if os.name == "nt":
         return _pid_alive(pid)
-    return _commandkev_process_kind(pid) in _SERVER_KINDS
+    kind = _commandkev_process_kind(pid)
+    if kind not in _SERVER_KINDS:
+        return False
+    expected = _EXPECTED_PROCESS_KIND.get()
+    return expected is None or kind == expected
 
 
 def _state_kind(state: dict[str, Any] | None) -> str:
@@ -333,14 +348,11 @@ def _state_is_managed(state: dict[str, Any] | None, port: int) -> bool:
     pid = state.get("pid")
     if isinstance(pid, bool) or not isinstance(pid, int) or not _pid_alive(pid):
         return False
-    if not _is_commandkev_process(pid):
-        return False
-    declared = state.get("kind")
-    if declared in _SERVER_KINDS:
-        actual = _commandkev_process_kind(pid)
-        if actual in _SERVER_KINDS and actual != declared:
-            return False
-    return True
+    token = _EXPECTED_PROCESS_KIND.set(_state_kind(state))
+    try:
+        return _is_commandkev_process(pid)
+    finally:
+        _EXPECTED_PROCESS_KIND.reset(token)
 
 
 def _terminate(pid: int, *, force: bool) -> bool:
@@ -432,9 +444,7 @@ def _gui_url(args: argparse.Namespace) -> str:
 def _validate_up_options(args: argparse.Namespace) -> str | None:
     """Return a user-facing error for an invalid option combination, else ``None``."""
     if _requested_kind(args) != "gui":
-        given = [
-            flag for dest, flag in _GUI_OPTIONS if getattr(args, dest, None) not in (None, [], "")
-        ]
+        given = [flag for dest, flag in _GUI_OPTIONS if getattr(args, dest, None) not in (None, [])]
         if given:
             return (
                 f"{', '.join(given)} require(s) --gui. "
@@ -703,9 +713,10 @@ def _mismatch_warnings(
             f"Run `kev down` then `kev up --preset {requested_preset}` to switch."
         )
     if requested_mode and current_mode and requested_mode != current_mode:
+        up_command = "kev up --gui" if _requested_kind(args) == "gui" else "kev up"
         warnings.append(
             f"Running server uses mode {current_mode!r}, not {requested_mode!r}. "
-            f"Run `kev down` then `kev up --mode {requested_mode}` to switch."
+            f"Run `kev down` then `{up_command} --mode {requested_mode}` to switch."
         )
     return warnings
 
@@ -792,11 +803,11 @@ def cmd_up(args: argparse.Namespace) -> CliResult:
     port = int(args.port)
     host = str(args.host)
     kind = _requested_kind(args)
-    if getattr(args, "preset", None) and getattr(args, "weights", None):
-        return _error("up", "Pass either --preset or --weights, not both", port=port)
     option_error = _validate_up_options(args)
     if option_error is not None:
         return _error("up", option_error, port=port)
+    if getattr(args, "preset", None) and getattr(args, "weights", None):
+        return _error("up", "Pass either --preset or --weights, not both", port=port)
 
     no_wait = bool(getattr(args, "no_wait", False))
     quiet = bool(getattr(args, "json", False))

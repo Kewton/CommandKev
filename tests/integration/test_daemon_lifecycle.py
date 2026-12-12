@@ -146,20 +146,27 @@ def _stop_if_managed(port: int) -> None:
         daemon.cmd_down(_down_args(port, force=True))
 
 
+def _stop_tracked_processes() -> None:
+    """Terminate children that never reached their state file (failed startup)."""
+    for pid in list(daemon._LAUNCHED):
+        daemon._stop_process(pid, 5.0, force=True)
+    daemon._LAUNCHED.clear()
+
+
 def test_up_gui_status_logs_down_round_trip(tmp_path: Any) -> None:
     port = free_port()
     workspace = tmp_path / "workspace"
 
-    up = daemon.cmd_up(
-        _up_args(
-            port,
-            gui=True,
-            backend=None,
-            workspace=str(workspace),
-            wait_timeout=60.0,
-        )
-    )
     try:
+        up = daemon.cmd_up(
+            _up_args(
+                port,
+                gui=True,
+                backend=None,
+                workspace=str(workspace),
+                wait_timeout=60.0,
+            )
+        )
         assert up.exit_code == 0, up.text
         assert up.summary["kind"] == "gui"
         assert up.summary["gui_url"] == f"http://127.0.0.1:{port}/ui/"
@@ -200,18 +207,18 @@ def test_up_gui_status_logs_down_round_trip(tmp_path: Any) -> None:
         assert after.summary["status"] == "stopped"
     finally:
         _stop_if_managed(port)
-        daemon._LAUNCHED.clear()
+        _stop_tracked_processes()
 
 
 def test_serve_and_gui_on_different_ports_do_not_interfere(tmp_path: Any) -> None:
     serve_port = free_port()
     gui_port = free_port()
 
-    serve = daemon.cmd_up(_up_args(serve_port))
-    gui = daemon.cmd_up(
-        _up_args(gui_port, gui=True, backend=None, workspace=str(tmp_path / "workspace"))
-    )
     try:
+        serve = daemon.cmd_up(_up_args(serve_port))
+        gui = daemon.cmd_up(
+            _up_args(gui_port, gui=True, backend=None, workspace=str(tmp_path / "workspace"))
+        )
         assert serve.exit_code == 0, serve.text
         assert gui.exit_code == 0, gui.text
         assert serve.summary["kind"] == "serve"
@@ -229,13 +236,13 @@ def test_serve_and_gui_on_different_ports_do_not_interfere(tmp_path: Any) -> Non
     finally:
         _stop_if_managed(gui_port)
         _stop_if_managed(serve_port)
-        daemon._LAUNCHED.clear()
+        _stop_tracked_processes()
 
 
 def test_serve_and_gui_refuse_the_same_port(tmp_path: Any) -> None:
     serve_port = free_port()
-    serve = daemon.cmd_up(_up_args(serve_port))
     try:
+        serve = daemon.cmd_up(_up_args(serve_port))
         assert serve.exit_code == 0, serve.text
         conflict = daemon.cmd_up(
             _up_args(
@@ -250,12 +257,13 @@ def test_serve_and_gui_refuse_the_same_port(tmp_path: Any) -> None:
         assert daemon.probe_health("127.0.0.1", serve_port) is not None
     finally:
         _stop_if_managed(serve_port)
+        _stop_tracked_processes()
 
     gui_port = free_port()
-    gui = daemon.cmd_up(
-        _up_args(gui_port, gui=True, backend=None, workspace=str(tmp_path / "workspace"))
-    )
     try:
+        gui = daemon.cmd_up(
+            _up_args(gui_port, gui=True, backend=None, workspace=str(tmp_path / "workspace"))
+        )
         assert gui.exit_code == 0, gui.text
         conflict = daemon.cmd_up(_up_args(gui_port))
         assert conflict.exit_code == 1
@@ -263,17 +271,19 @@ def test_serve_and_gui_refuse_the_same_port(tmp_path: Any) -> None:
         assert daemon.read_server_state(gui_port) is not None
     finally:
         _stop_if_managed(gui_port)
-        daemon._LAUNCHED.clear()
+        _stop_tracked_processes()
 
 
 def test_down_leaves_unmanaged_gui_untouched(tmp_path: Any) -> None:
     port = free_port()
-    up = daemon.cmd_up(
-        _up_args(port, gui=True, backend=None, workspace=str(tmp_path / "workspace"))
-    )
-    assert up.exit_code == 0, up.text
-    pid = up.summary["pid"]
+    pid: int | None = None
     try:
+        up = daemon.cmd_up(
+            _up_args(port, gui=True, backend=None, workspace=str(tmp_path / "workspace"))
+        )
+        assert up.exit_code == 0, up.text
+        pid = up.summary["pid"]
+
         daemon._remove_state(port)
 
         status = daemon.cmd_status(_status_args(port))
@@ -287,6 +297,7 @@ def test_down_leaves_unmanaged_gui_untouched(tmp_path: Any) -> None:
         assert down.summary["status"] == "unmanaged"
         assert daemon.probe_health("127.0.0.1", port) is not None
     finally:
-        daemon._stop_process(pid, 10.0, force=True)
+        if pid is not None:
+            daemon._stop_process(pid, 10.0, force=True)
         daemon._remove_state(port)
-        daemon._LAUNCHED.clear()
+        _stop_tracked_processes()

@@ -273,6 +273,27 @@ def test_gui_rejects_heuristic_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "--backend heuristic" in (result.text or "")
 
 
+def test_gui_preset_and_weights_reports_gui_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _no_network(monkeypatch)
+
+    result = daemon.cmd_up(_up_args(gui=True, preset="qwen3-0.6b", weights="model.safetensors"))
+
+    assert result.exit_code == 1
+    assert "kev up --gui --model preset:qwen3-0.6b" in (result.text or "")
+    assert "Pass either --preset or --weights" not in (result.text or "")
+
+
+def test_empty_workspace_without_gui_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_network(monkeypatch)
+
+    result = daemon.cmd_up(_up_args(workspace=""))
+
+    assert result.exit_code == 1
+    assert "--workspace" in (result.text or "")
+
+
 def test_invalid_gui_options_do_not_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
     _no_network(monkeypatch)
 
@@ -350,13 +371,20 @@ def test_is_commandkev_process_accepts_gui_and_serve_only(
 
 def test_state_is_managed_rejects_kind_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(daemon, "_pid_alive", lambda pid: True)
-    monkeypatch.setattr(daemon, "_is_commandkev_process", lambda pid: True)
-    monkeypatch.setattr(daemon, "_commandkev_process_kind", lambda pid: "serve")
+    cmdlines = {
+        4242: "python -m commandkev.cli serve --port 8081",
+        5353: "python -m commandkev.cli gui --port 8081",
+    }
+    monkeypatch.setattr(daemon, "_process_cmdline", lambda pid: cmdlines[pid])
 
     assert daemon._state_is_managed({"pid": 4242, "port": 8081, "kind": "gui"}, 8081) is False
     assert daemon._state_is_managed({"pid": 4242, "port": 8081, "kind": "serve"}, 8081) is True
-    # Old state files have no `kind` and keep being treated as serve.
+    # Old state files have no `kind` and are treated as serve.
     assert daemon._state_is_managed({"pid": 4242, "port": 8081}, 8081) is True
+
+    # A legacy serve state must not be treated as managing a reused GUI PID.
+    assert daemon._state_is_managed({"pid": 5353, "port": 8081}, 8081) is False
+    assert daemon._state_is_managed({"pid": 5353, "port": 8081, "kind": "gui"}, 8081) is True
 
 
 # ---------------------------------------------------------------------------
@@ -426,6 +454,19 @@ def test_up_gui_is_idempotent_when_gui_is_running(monkeypatch: pytest.MonkeyPatc
     assert result.summary["pid"] == 4242
     assert result.summary["kind"] == "gui"
     assert result.summary["workspace"] == "/abs/workspace"
+
+
+def test_up_gui_mode_warning_keeps_the_gui_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_gui_state(port=8081, pid=4242, mode="shadow")
+    _mark_managed(monkeypatch, kind="gui")
+    _no_network(monkeypatch, _health(mode="shadow"))
+
+    result = daemon.cmd_up(_up_args(gui=True, mode="active"))
+
+    text = result.text or ""
+    assert result.exit_code == 0
+    assert "kev up --gui --mode active" in text
+    assert "kev up --mode active" not in text
 
 
 def test_up_serve_errors_when_gui_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -602,8 +643,9 @@ def test_down_does_not_signal_a_process_of_the_wrong_kind(
 ) -> None:
     _write_gui_state(port=8081, pid=4242)
     monkeypatch.setattr(daemon, "_pid_alive", lambda pid: True)
-    monkeypatch.setattr(daemon, "_is_commandkev_process", lambda pid: True)
-    monkeypatch.setattr(daemon, "_commandkev_process_kind", lambda pid: "serve")
+    monkeypatch.setattr(
+        daemon, "_process_cmdline", lambda pid: "python -m commandkev.cli serve --port 8081"
+    )
     _no_network(monkeypatch)
 
     def fail_terminate(pid: int, *, force: bool) -> bool:
