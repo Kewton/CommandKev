@@ -10,6 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import signal
+import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -17,7 +22,9 @@ from typing import Any
 import pytest
 from kev_live_server import live_server
 
-from commandkev.config import ServeConfig
+from commandkev.cli import _build_serving_backend
+from commandkev.config import ServeConfig, load_serve_config, load_train_config
+from commandkev.schemas import SpanItem
 
 pytestmark = pytest.mark.integration
 
@@ -147,6 +154,7 @@ def test_notebook_part2_and_part3_produce_a_verified_zip(
     for name in (
         "model.safetensors",
         "model.head_meta.json",
+        "serve_config.yaml",
         "train_log.jsonl",
         "train.json",
         "calibration.json",
@@ -154,6 +162,26 @@ def test_notebook_part2_and_part3_produce_a_verified_zip(
         "bench.json",
     ):
         assert (run_dir / name).is_file(), name
+
+    serve_cfg = load_serve_config(run_dir / "serve_config.yaml")
+    train_cfg = load_train_config(notebook_ns["CONFIG_PATH"])
+    assert serve_cfg.backend == "auto"
+    assert serve_cfg.mode == "active"
+    assert serve_cfg.backbone == train_cfg.backbone
+    assert serve_cfg.adapter == train_cfg.adapter
+    serving_cfg = serve_cfg.model_copy(update={"weights_path": str(run_dir / "model.safetensors")})
+    serving_backend = _build_serving_backend(serving_cfg)
+    scored = serving_backend.score_spans(
+        intent="Fix ZeroDivisionError in src/calc.py",
+        spans=[
+            SpanItem(
+                span_id="s1",
+                text="Traceback\nZeroDivisionError: division by zero",
+                protected=True,
+            )
+        ],
+    )
+    assert len(scored.calibrated_probs) == 1
 
     weights_sha256 = hashlib.sha256((run_dir / "model.safetensors").read_bytes()).hexdigest()
     head_meta = json.loads((run_dir / "model.head_meta.json").read_text(encoding="utf-8"))
@@ -166,7 +194,12 @@ def test_notebook_part2_and_part3_produce_a_verified_zip(
 
     with zipfile.ZipFile(zip_path) as archive:
         names = set(archive.namelist())
-        assert {"model.safetensors", "model.head_meta.json", "SHA256SUMS.txt"} <= names
+        assert {
+            "model.safetensors",
+            "model.head_meta.json",
+            "serve_config.yaml",
+            "SHA256SUMS.txt",
+        } <= names
         manifest = archive.read("SHA256SUMS.txt").decode("utf-8")
         entries = {}
         for line in manifest.splitlines():
@@ -216,7 +249,9 @@ def test_notebook_part1_calls_down_and_keeps_the_up_error(
         if args[0] == "up":
             raise RuntimeError("simulated up failure")
         if args[0] == "down":
-            return notebook_ns["CommandResult"](returncode=1, stdout='{"status": "error"}')
+            return notebook_ns["CommandResult"](
+                returncode=1, stdout='WARNING: a noisy line\n{"status": "error"}\n'
+            )
         return notebook_ns["CommandResult"](returncode=0, stdout="")
 
     notebook_ns["run_kev"] = fake_run_kev
@@ -321,3 +356,58 @@ def test_notebook_sample_traces_falls_back_without_overwriting_the_form(
     assert data_dir.name == "synthetic"
     assert data_dir.parent.is_dir()
     assert "switching to synthetic data" in capsys.readouterr().out
+
+
+def test_run_command_terminates_the_child_on_interrupt(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any], tmp_path: Path
+) -> None:
+    _prepare(notebook, notebook_ns)
+    pid_file = tmp_path / "child.pid"
+    child_code = (
+        "import os, sys, time\n"
+        "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    command = [sys.executable, "-u", "-c", child_code, str(pid_file)]
+
+    def interrupt_when_ready() -> None:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if pid_file.exists():
+                break
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    thread = threading.Thread(target=interrupt_when_ready, daemon=True)
+    thread.start()
+    with pytest.raises(KeyboardInterrupt):
+        notebook_ns["run_command"](command, echo=False)
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+
+    child_pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    pytest.fail(f"child process {child_pid} survived the interrupt")
+
+
+def test_work_root_drive_branch_stays_under_tmp_path(
+    notebook: dict[str, Any],
+    notebook_ns: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _prepare(notebook, notebook_ns)
+    monkeypatch.delenv("KEV_WORK_ROOT", raising=False)
+    drive_dir = tmp_path / "drive_root"
+    monkeypatch.setenv("KEV_DRIVE_ROOT", str(drive_dir))
+    root = notebook_ns["work_root"](True)
+    assert root == drive_dir
+    assert root.is_dir()
+    assert tmp_path in root.parents

@@ -6,10 +6,14 @@ import argparse
 import ast
 import json
 import re
+import subprocess
+import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from commandkev import __version__
 from commandkev.cli import build_parser
@@ -107,8 +111,9 @@ def test_notebooks_have_no_local_paths_secrets_or_version_pins(path: Path) -> No
         assert pattern.search(text) is None, f"{path.name} contains a secret-like value: {pattern}"
     assert re.search(r"\bcommandkev\b[^\n]*==\s*\d", text) is None, "package version is pinned"
     assert __version__ not in text, f"current package version appears in {path.name}"
-    assert "--upgrade" not in text
-    assert "commandkev[torch" not in text
+    code_text = "\n".join(_cell_source(cell) for cell in _code_cells(path))
+    assert "--upgrade" not in code_text
+    assert "commandkev[torch" not in code_text
 
 
 def test_parts_and_cells_are_ordered() -> None:
@@ -134,37 +139,48 @@ def test_colab_links_point_to_the_existing_notebook() -> None:
             assert url == COLAB_URL, f"{document} links to an unexpected notebook: {url}"
 
 
-def test_part3_documents_a_serve_config_that_matches_training() -> None:
-    serve = load_serve_config(REPO_ROOT / "configs" / "serve_qwen3_0.6b.yaml")
-    train = load_train_config(REPO_ROOT / "configs" / "preset_qwen3_0.6b.yaml")
-    assert serve.backbone.backbone_id == train.backbone.backbone_id
-    assert serve.backbone.hidden_size == train.backbone.hidden_size
-    for field_name in (
-        "hidden_size",
-        "intermediate_size",
-        "num_attention_heads",
-        "num_key_value_heads",
-        "head_dim",
-        "chunk_sizes",
-        "encoder_layers_per_level",
-    ):
-        assert getattr(serve.adapter, field_name) == getattr(train.adapter, field_name), field_name
+@pytest.mark.parametrize("name", ["train_default.yaml", "preset_qwen3_0.6b.yaml"])
+def test_generated_serve_config_matches_the_training_yaml(name: str, tmp_path: Path) -> None:
+    train = load_train_config(REPO_ROOT / "configs" / name)
+    payload = {
+        "backend": "auto",
+        "mode": "active",
+        "backbone": train.backbone.model_dump(mode="json"),
+        "adapter": train.adapter.model_dump(mode="json"),
+    }
+    path = tmp_path / "serve_config.yaml"
+    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    serve = load_serve_config(path)
+    assert serve.backend == "auto"
+    assert serve.mode == "active"
+    assert serve.backbone == train.backbone
+    assert serve.adapter == train.adapter
+    build_parser().parse_args(["serve", "--config", str(path), "--weights", "model.safetensors"])
 
-    argv = [
-        "serve",
-        "--config",
-        "serve_qwen3_0.6b.yaml",
-        "--weights",
-        "model.safetensors",
-        "--backend",
-        "mlx",
-        "--mode",
-        "active",
-    ]
-    build_parser().parse_args(argv)
+
+def test_part3_documents_the_generated_serve_config_and_extras() -> None:
     text = NOTEBOOK_PATH.read_text(encoding="utf-8")
-    assert "serve_qwen3_0.6b.yaml" in text
-    assert "commandkev.resources.configs" in text
+    assert "serve_config.yaml" in text
+    assert "kev serve --config serve_config.yaml --weights model.safetensors" in text
+    assert "serve_qwen3_0.6b.yaml" not in text
+    assert "commandkev[mlx,server]" in text
+    assert "commandkev[torch,server]" in text
+
+    extras = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
+    assert {"mlx", "torch", "server", "train"} <= set(extras)
+    assert any(dependency.startswith("transformers") for dependency in extras["torch"])
+    assert any(dependency.startswith("fastapi") for dependency in extras["server"])
+
+    # Importing the CLI (and therefore `kev serve`) does not require the train extra's datasets.
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.modules['datasets'] = None; import commandkev.cli"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _subparsers(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
