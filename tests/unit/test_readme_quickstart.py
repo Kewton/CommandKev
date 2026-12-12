@@ -198,6 +198,22 @@ def test_readme_kev_commands_exist_in_the_cli() -> None:
     assert checked > 0, "README.md has no kev commands in code blocks to check"
 
 
+def test_readme_import_weights_button_matches_the_gui() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "**+ Import weights (Colab etc.)**" in text
+    assert "**+ Import weights**" not in text
+
+
+def test_gui_tutorial_uses_the_installed_cli_after_chapter_two() -> None:
+    for path in (GUI_EN, GUI_JA):
+        text = path.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        start = next(index for index, line in enumerate(lines) if line.startswith("## 3."))
+        later = "\n".join(lines[start:])
+        assert "uv run kev" not in later, f"{path.name} still prefixes a later command with uv run"
+        assert "uv run kev" in _section(text, "2."), f"{path.name} lost the checkout note"
+
+
 def test_gui_tutorial_headings_match() -> None:
     en = _headings(GUI_EN.read_text(encoding="utf-8"))
     ja = _headings(GUI_JA.read_text(encoding="utf-8"))

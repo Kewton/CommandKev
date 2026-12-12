@@ -77,6 +77,15 @@ kev extract --synthetic 24 --out-dir data --val-ratio 0.25 --group-key task_id
 
 This finishes in seconds and needs no download. Pass this `data` directory as `--data-dir`.
 
+### Sample data (no download)
+
+`kev sample-traces` writes Python / TypeScript / Rust `AgentTraceRecord` samples (9 tasks by default) as JSONL. Pass the file straight to `kev extract --traces`.
+
+```bash
+kev sample-traces --out traces.jsonl
+kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id
+```
+
 ### Your own traces
 
 Build training data from agent run records (JSONL in the `AgentTraceRecord` format). Pass the `kev extract` `--out-dir` as `--data-dir`.

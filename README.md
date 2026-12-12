@@ -175,7 +175,7 @@ You can train the small PHOTON-inspired adapter and the signal heads on your own
 | :--- | :--- | :--- |
 | Mac (Apple Silicon, MLX) | `kev gui` **Train** tab | `kev extract` → `kev train` → `kev calibrate` → `kev eval` / `kev bench` |
 | NVIDIA GPU (Linux / Windows, PyTorch CUDA) | `kev gui` **Train** tab | same, with `--backend torch` |
-| Google Colab (T4 / L4 / A100) | Train on Colab, then **+ Import weights** in the GUI | run the CLI in the Colab notebook |
+| Google Colab (T4 / L4 / A100) | Train on Colab, then **+ Import weights (Colab etc.)** in the GUI | run the CLI in the Colab notebook |
 
 **Extras.** Synthetic data and your own traces train with `commandkev[mlx,server]` (Mac) or `commandkev[torch,server]` (NVIDIA / CPU). Add `train` (which brings `datasets`) only for the public SWE corpus. On Colab, install `commandkev[train]` and reuse Colab's CUDA PyTorch; `server` is not needed.
 
