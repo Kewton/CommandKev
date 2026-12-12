@@ -322,6 +322,18 @@ def test_every_ui_string_has_an_english_translation() -> None:
                 )
 
 
+def test_every_view_mount_sets_root() -> None:
+    mount_re = re.compile(r"\bmount\([^)]*\)\s*\{")
+    mounts = 0
+    for path in sorted(STATIC_DIR.glob("*.js")):
+        source = path.read_text(encoding="utf-8")
+        for match in mount_re.finditer(source):
+            mounts += 1
+            body = source[match.end() : match.end() + 400]
+            assert "this.root = root;" in body, f"{path.name} mount() must set this.root"
+    assert mounts >= 7, "expected a mount() for every view"
+
+
 def test_home_kpis_use_measured_values_not_fixed_latency() -> None:
     views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
     assert "1.2 ms" not in views
@@ -348,6 +360,24 @@ def test_playground_keeps_update_session_option() -> None:
     assert "update_session: Boolean(this.updateSession?.checked)" in views
     # Unknown scenario keys from later Issues fall back to the key as the label.
     assert "default: return key;" in views
+
+
+def test_review_r1_runtime_guards() -> None:
+    views = (STATIC_DIR / "views_ops.js").read_text(encoding="utf-8")
+    lab = (STATIC_DIR / "views_lab.js").read_text(encoding="utf-8")
+    # Only the pull job started (or joined) by this attempt may fail the retry.
+    assert "let pullJobId = null;" in views
+    assert "j.id === pullJobId" in views
+    # switchServing already reports its own failure; enableRecommended must not re-toast.
+    assert "if (!switched) return;" in views
+    assert "if (!switched) throw new Error(preset.name);" not in views
+    # Chips and the run button are locked while compressing or replaying.
+    assert "syncBusyControls" in views
+    assert "this.running || this.replaying" in views
+    # Running jobs update the existing log node and preserve the scroll position.
+    assert "updateLog(" in lab
+    assert "logToken" in lab
+    assert "el.scrollTop" in lab
 
 
 def test_playground_scenarios_compress_and_keep_protected_spans(

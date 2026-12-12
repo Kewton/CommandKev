@@ -253,7 +253,7 @@ Above the list are the **Inference backend** selector (`auto` / `mlx` / `torch`)
 - The "Evaluation metrics" column shows `recall_at_budget` / `guard_f1` / `guard_fpr` / `span_ece` for side-by-side comparison.
 - Workspace models that are training, failed or incomplete show their status (`training` / `failed` / `incomplete`) and never a Pull button. Only not-downloaded official presets can be pulled.
 - **While a model switch is in progress, every Use button is disabled** so it cannot be double-clicked.
-- Pulling and switching show an inline progress banner (elapsed time plus a link to the job). A failed background load shows an error banner with `serving.switch.error`.
+- Pulling shows an inline progress banner with elapsed time and a link to the job; switching shows elapsed time only. A failed background load shows an error banner with `serving.switch.error`.
 - Clicking a row opens the **right slide-in details drawer**: model metadata, head temperature / recommended thresholds, the loss curve, eval / calibration / bench results, training-template assignment and deletion.
 - Clicking a not-downloaded official preset shows its catalog information and a Pull button in the drawer, without calling the model detail endpoint.
 
