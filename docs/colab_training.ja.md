@@ -322,5 +322,5 @@ Google 公式の [`colab-mcp`](https://github.com/googlecolab/colab-mcp) を MCP
 - **`WeightCompatibilityError`**: 持ち帰った `model.safetensors` と `model.head_meta.json` の組が違うか、`schema_version` が手元の CommandKev と違います。版をそろえ、較正後の 2 ファイルを組で持ってきてください。
 - **`backbone_id` が違う**: GUI で取り込むときに、学習で使ったのと同じ学習テンプレートを割り当ててください。ローカルのバックボーンを使う場合は `backbone.model_path` を指定し、`backbone_id` は変えないでください。
 - **`bf16` の警告が出る**: T4 では正常です。`float16` / `float32` へ自動でフォールバックしています。
-- **GPU が使われず `fallback_used=True` になる**: 実行環境が CPU です。**ランタイム → ランタイムのタイプを変更 → T4 GPU** を選び、Part 1 / Part 3 を再実行してください。CPU のまま進める場合は設定の `CONTINUE_ON_CPU` をオンにします（1 リクエストに数十秒かかります）。`fallback_reason` が `timeout` なら制限時間、`semaphore_timeout` なら前のリクエストの処理待ちです。原因は `kev logs` の末尾に出ます。
+- **GPU が使われず `fallback_used=True` になる**: 実行環境が CPU です。**ランタイム → ランタイムのタイプを変更 → T4 GPU** を選ぶとランタイムが新しくなるので、**最初のセルから実行し直してください**。`CONTINUE_ON_CPU` がオフなら、`fallback_used=True` になる前に実モデルの処理の前で例外で止まり、切り替え方を表示します。CPU のまま進める場合だけ `CONTINUE_ON_CPU` をオンにします（1 リクエストに数十秒かかります）。`fallback_reason` が `timeout` なら制限時間、`semaphore_timeout` なら前のリクエストの処理待ちです。原因は `kev logs` の末尾に出ます。
 - **ディスクが足りない**: `uv sync` は CUDA 版 PyTorch を別途ダウンロードします。このガイドの `pip install 'commandkev[train]==<version>'` は Colab の PyTorch を使うため、追加のダウンロードはありません。
