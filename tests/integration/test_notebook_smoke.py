@@ -22,11 +22,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 from kev_live_server import live_server
 
 import commandkev.chunkers as kev_chunkers
 import commandkev.client as kev_client
+from commandkev.backends.heuristic import HeuristicBackend
 from commandkev.cli import _build_serving_backend
+from commandkev.client import KevClient
 from commandkev.config import ServeConfig, load_serve_config, load_train_config
 from commandkev.schemas import SpanItem
 
@@ -80,6 +83,38 @@ def _prepare(
     _exec_cell(namespace, notebook, "setup")
     namespace["USE_GOOGLE_DRIVE"] = use_google_drive
     return namespace
+
+
+def _use_gpu(namespace: dict[str, Any]) -> None:
+    """Make the real-model paths see a GPU without changing what they do."""
+    namespace["gpu_available"] = lambda: True
+
+
+class _SlowBackend:
+    """A `torch` backend that takes longer than the default Fail-Open timeout."""
+
+    backend_name = "torch"
+
+    def __init__(self, inner: HeuristicBackend, delay: float) -> None:
+        self.inner = inner
+        self.delay = delay
+        self.backbone_id = inner.backbone_id
+        self.hidden_size = inner.hidden_size
+
+    @property
+    def loaded_heads(self) -> list[str]:
+        return self.inner.loaded_heads
+
+    def encode_texts(self, texts: list[str]) -> Any:
+        return self.inner.encode_texts(texts)
+
+    def score_spans(self, **kwargs: Any) -> Any:
+        time.sleep(self.delay)
+        return self.inner.score_spans(**kwargs)
+
+    def score_guard(self, **kwargs: Any) -> Any:
+        time.sleep(self.delay)
+        return self.inner.score_guard(**kwargs)
 
 
 def _fake_run_kev(namespace: dict[str, Any], calls: list[tuple[str, ...]]) -> Any:
@@ -313,6 +348,7 @@ def test_part1_up_failure_stops_the_server_and_keeps_the_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     monkeypatch.delenv("KEV_PART1_BASE_URL", raising=False)
     calls: list[tuple[str, ...]] = []
     down_calls = 0
@@ -386,6 +422,7 @@ def test_part1_reuses_the_server_when_the_sample_changes(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     calls: list[tuple[str, ...]] = []
     prepared: list[dict[str, Any]] = []
     notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
@@ -412,6 +449,7 @@ def test_part1_restarts_a_server_that_is_not_reachable(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     calls: list[tuple[str, ...]] = []
     notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
     notebook_ns["_server_is_alive"] = lambda url: False
@@ -434,6 +472,7 @@ def test_part1_switches_backend_and_preset_with_down_then_up(
     notebook: dict[str, Any], notebook_ns: dict[str, Any]
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     calls: list[tuple[str, ...]] = []
     notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
     notebook_ns["_server_is_alive"] = lambda url: bool(notebook_ns["SERVER_STATE"].get("kind"))
@@ -458,6 +497,7 @@ def test_part1_refuses_to_start_when_down_is_not_stopped(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     calls: list[tuple[str, ...]] = []
 
     def fake_run_kev(*args: Any, check: bool = True) -> Any:
@@ -479,6 +519,144 @@ def test_part1_refuses_to_start_when_down_is_not_stopped(
     assert "Another server may be using port 8081" in message
     assert "restart the runtime" in message
     assert "--force" not in message
+
+
+def test_without_a_gpu_part1_preset_stops_before_any_command(
+    notebook: dict[str, Any],
+    notebook_ns: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _prepare(notebook, notebook_ns)
+    monkeypatch.delenv("KEV_PART1_BASE_URL", raising=False)
+    calls: list[tuple[str, ...]] = []
+    notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
+    notebook_ns["gpu_available"] = lambda: False
+    notebook_ns["CONTINUE_ON_CPU"] = False
+    notebook_ns["PART1_BACKEND"] = "preset"
+    with pytest.raises(RuntimeError, match="No GPU detected") as excinfo:
+        _exec_cell(notebook_ns, notebook, "part1_server")
+
+    assert calls == []
+    message = str(excinfo.value)
+    assert "Runtime > Change runtime type" in message
+    assert "T4 GPU" in message
+    assert "CONTINUE_ON_CPU=True" in message
+    assert "PART1_BACKEND='heuristic'" in message
+    assert notebook_ns["SERVER_STATE"]["kind"] is None
+
+
+def test_continue_on_cpu_runs_part1_to_the_end_with_a_longer_timeout(
+    notebook: dict[str, Any],
+    notebook_ns: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _prepare(notebook, notebook_ns)
+    monkeypatch.delenv("KEV_PART1_BASE_URL", raising=False)
+    calls: list[tuple[str, ...]] = []
+    prepared: list[dict[str, Any]] = []
+    notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
+    notebook_ns["_server_is_alive"] = lambda url: bool(notebook_ns["SERVER_STATE"].get("kind"))
+    _patch_fast_scoring(notebook_ns, prepared)
+    notebook_ns["gpu_available"] = lambda: False
+    notebook_ns["CONTINUE_ON_CPU"] = True
+    notebook_ns["PART1_BACKEND"] = "preset"
+    notebook_ns["PART1_SAMPLE"] = "pytest"
+
+    _exec_cell(notebook_ns, notebook, "part1_server")
+    _exec_cell(notebook_ns, notebook, "part1")
+
+    up_calls = [call for call in calls if call[0] == "up"]
+    assert len(up_calls) == 1
+    up = up_calls[0]
+    assert up[up.index("--wait-timeout") + 1] == notebook_ns["CPU_WAIT_TIMEOUT"]
+    timeout_config = Path(up[up.index("--config") + 1])
+    assert yaml.safe_load(timeout_config.read_text(encoding="utf-8")) == {
+        "timeout_ms": notebook_ns["SERVER_TIMEOUT_MS"]
+    }
+    assert notebook_ns["PART1_RESULTS"]["pytest"]["fallback_used"] is False
+    output = capsys.readouterr().out
+    assert "CONTINUE_ON_CPU=True" in output
+    assert "WARNING: no GPU detected" in output
+
+
+def test_without_a_gpu_part2_stops_before_creating_data(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    calls: list[tuple[str, ...]] = []
+    notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
+    notebook_ns["gpu_available"] = lambda: False
+    notebook_ns["CONTINUE_ON_CPU"] = False
+    notebook_ns.update(
+        {
+            "DATA_MODE": "synthetic",
+            "CONFIG_PRESET": "preset_qwen3_0.6b.yaml",
+            "EPOCHS": 1,
+            "NUM_TASKS": 2,
+            "BACKEND": "torch",
+            "DOWNLOAD_WEIGHTS": False,
+        }
+    )
+    with pytest.raises(RuntimeError, match="Part 2 training"):
+        _exec_cell(notebook_ns, notebook, "part2")
+
+    assert calls == []
+    assert "DATA_DIR" not in notebook_ns
+
+
+def test_without_a_gpu_part3_stops_before_starting_the_weights(
+    notebook: dict[str, Any],
+    notebook_ns: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _prepare(notebook, notebook_ns)
+    monkeypatch.delenv("KEV_PART3_BASE_URL", raising=False)
+    calls: list[tuple[str, ...]] = []
+    notebook_ns["run_kev"] = _fake_run_kev(notebook_ns, calls)
+    notebook_ns["gpu_available"] = lambda: False
+    notebook_ns["CONTINUE_ON_CPU"] = False
+    weights = tmp_path / "model.safetensors"
+    weights.write_bytes(b"weights")
+    config = tmp_path / "serve_config.yaml"
+    config.write_text(
+        "backend: auto\n"
+        "mode: active\n"
+        "backbone:\n"
+        "  kind: auto\n"
+        "  backbone_id: Qwen/Qwen3-0.6B-Base\n",
+        encoding="utf-8",
+    )
+    notebook_ns["WEIGHTS"] = weights
+    notebook_ns["PART2_SERVE_CONFIG"] = config
+    with pytest.raises(RuntimeError, match="Part 3 with the trained weights"):
+        _exec_cell(notebook_ns, notebook, "part3_server")
+
+    assert calls == []
+    assert notebook_ns["SERVER_STATE"]["kind"] is None
+
+
+def test_slow_real_model_needs_the_notebook_timeout_to_avoid_fallback(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    request = notebook_ns["sample_request"]("pytest")
+
+    def score(timeout_ms: int) -> Any:
+        config = ServeConfig(backend="torch", mode="active", timeout_ms=timeout_ms)
+        backend = _SlowBackend(HeuristicBackend(), delay=0.8)
+        with live_server(config, backend=backend) as url:
+            return KevClient(url, timeout=notebook_ns["CLIENT_TIMEOUT_S"]).score_spans(**request)
+
+    default = score(notebook_ns["DEFAULT_SERVER_TIMEOUT_MS"])
+    assert default.fallback_used is True
+    assert default.fallback_reason in {"timeout", "semaphore_timeout"}
+
+    extended = score(notebook_ns["SERVER_TIMEOUT_MS"])
+    assert extended.fallback_used is False
+    assert extended.backend_used == "torch"
 
 
 def test_part3_stops_the_part1_server_before_switching_models(
@@ -503,20 +681,31 @@ def test_part3_stops_the_part1_server_before_switching_models(
     )
     _exec_cell(notebook_ns, notebook, "part3_server")
 
+    derived = (
+        Path(notebook_ns["os"].environ["KEV_WORK_ROOT"])
+        / "notebook_configs"
+        / "part3_serve_config.yaml"
+    )
+    assert derived.is_file()
+    derived_payload = yaml.safe_load(derived.read_text(encoding="utf-8"))
+    assert derived_payload["timeout_ms"] == notebook_ns["SERVER_TIMEOUT_MS"]
+    assert derived_payload["backend"] == "auto"
+    assert derived_payload["mode"] == "active"
+    assert "timeout_ms" not in config.read_text(encoding="utf-8")
     assert calls[0] == ("down", "--json")
     assert calls[1] == (
         "up",
         "--config",
-        str(config),
+        str(derived),
         "--weights",
         str(weights),
         "--mode",
         "active",
         "--wait-timeout",
-        "300",
+        notebook_ns["CPU_WAIT_TIMEOUT"],
     )
     assert notebook_ns["SERVER_STATE"]["kind"] == "weights"
-    assert notebook_ns["SERVER_STATE"]["target"] == f"weights:{weights}|{config}"
+    assert notebook_ns["SERVER_STATE"]["target"] == f"weights:{weights}|{derived}"
 
 
 def test_part3_reuses_the_trained_server_when_run_twice(
@@ -594,6 +783,8 @@ def test_part2_then_part3_and_part4_run_end_to_end(
     train_cfg = load_train_config(notebook_ns["CONFIG_PATH"])
     assert serve_cfg.backend == "auto"
     assert serve_cfg.mode == "active"
+    assert serve_cfg.timeout_ms == notebook_ns["DEFAULT_SERVER_TIMEOUT_MS"]
+    assert "timeout_ms" not in (run_dir / "serve_config.yaml").read_text(encoding="utf-8")
     assert serve_cfg.backbone == train_cfg.backbone
     assert serve_cfg.adapter == train_cfg.adapter
     serving_cfg = serve_cfg.model_copy(update={"weights_path": str(run_dir / "model.safetensors")})
@@ -762,6 +953,7 @@ def test_part2_creates_a_new_run_and_reuses_unchanged_data(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     calls: list[tuple[str, ...]] = []
     notebook_ns.update(
         {
@@ -831,6 +1023,7 @@ def test_part3_uses_the_previous_run_after_a_failed_new_run(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     notebook_ns.update(
         {
             "DATA_MODE": "synthetic",
@@ -880,7 +1073,10 @@ def test_part3_uses_the_previous_run_after_a_failed_new_run(
     notebook_ns["PART1_SAMPLE"] = "pytest"
     _exec_cell(notebook_ns, notebook, "part3")
 
-    assert ensured[0]["target"] == f"weights:{old_weights}|{old_config}"
+    assert ensured[0]["target"] == (
+        f"weights:{old_weights}|"
+        f"{Path(notebook_ns['os'].environ['KEV_WORK_ROOT']) / 'notebook_configs' / 'part3_serve_config.yaml'}"
+    )
     assert "previous successful run" in capsys.readouterr().out
 
     _exec_cell(notebook_ns, notebook, "part4")
@@ -891,6 +1087,7 @@ def test_part3_does_not_report_a_published_run_as_previous_after_eval_failure(
     notebook: dict[str, Any], notebook_ns: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _prepare(notebook, notebook_ns)
+    _use_gpu(notebook_ns)
     notebook_ns.update(
         {
             "DATA_MODE": "synthetic",

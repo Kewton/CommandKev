@@ -71,6 +71,19 @@ def test_quickstart_notebook_exists() -> None:
 
 
 @pytest.mark.parametrize("path", NOTEBOOK_PATHS, ids=lambda item: item.name)
+def test_notebook_asks_colab_for_a_t4_gpu(path: Path) -> None:
+    metadata = _notebook(path)["metadata"]
+    assert metadata.get("accelerator") == "GPU"
+    assert metadata.get("colab", {}).get("gpuType") == "T4"
+    assert "gpuClass" not in metadata.get("colab", {}), "use gpuType, not the old gpuClass"
+
+
+def test_settings_form_has_a_continue_on_cpu_switch() -> None:
+    params = _cell_source(_cell_by_tag(NOTEBOOK_PATH, "params"))
+    assert 'CONTINUE_ON_CPU = False  #@param {type:"boolean"}' in params
+
+
+@pytest.mark.parametrize("path", NOTEBOOK_PATHS, ids=lambda item: item.name)
 def test_notebook_is_valid_nbformat_v4(path: Path) -> None:
     notebook = _notebook(path)
     assert notebook["nbformat"] == 4
