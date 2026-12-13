@@ -100,15 +100,17 @@ if is_truthy "${ENABLE_COMMANDKEV:-false}"; then
   log "Starting CommandKev Fast Signal Lane on 127.0.0.1:${KEV_PORT:-8081} (mode=${KEV_MODE:-shadow})"
   # 公式プリセットを使う場合（初回に SHA-256 検証つきで自動ダウンロード）
   #   kev serve --preset qwen3-0.6b --mode "${KEV_MODE:-shadow}" --host 127.0.0.1 --port "${KEV_PORT:-8081}" &
-  # 自前の重みを使う場合
+  # 自前の重みを使う場合（学習時の設定から作った serve_config.yaml を使います）
   kev serve \
-    --config "${KEV_CONFIG:-/workspace/kev/serve_default.yaml}" \
+    --config "${KEV_CONFIG:-/workspace/kev/serve_config.yaml}" \
     --weights "${KEV_WEIGHTS:-/workspace/kev/model.safetensors}" \
     --mode "${KEV_MODE:-shadow}" \
     --host 127.0.0.1 \
     --port "${KEV_PORT:-8081}" &
 fi
 ```
+
+`serve_config.yaml` は、学習に使った YAML の `backbone` と `adapter` から作ります。作り方は [学習ガイド](training.ja.md) の「serve_config.yaml を作る」を参照してください。`serve_default.yaml` はヒューリスティック / ダミー用で、実モデルの重みはバックボーンの次元が合わず読み込みエラーになります。
 
 ### 2. 子プロセス環境変数注入（`cli.py` または `batch.py` — 2 ファイル目）
 

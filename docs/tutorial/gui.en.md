@@ -169,8 +169,8 @@ Copyable snippets that reflect the running server's `base_url`, switchable by ta
 - **HTTP / curl**: minimal `health` / `metrics` / `score_spans` calls.
 
 ```bash
-uv run kev init claude-code --base-url http://127.0.0.1:8081
-uv run kev status
+kev init claude-code --base-url http://127.0.0.1:8081
+kev status
 ```
 
 **API endpoints** lists all six endpoints, including `/v1/kev/metrics`, each with a copy button. There are also links to Swagger UI (`/docs`) and `openapi.json`.
@@ -198,8 +198,8 @@ samples cover Python / TypeScript / Rust (three tasks each) and can be extracted
 minimal `AgentTraceRecord` shape is collapsed under **Minimal AgentTraceRecord example**.
 
 ```bash
-uv run kev sample-traces --out /tmp/sample_traces.jsonl
-uv run kev extract --traces /tmp/sample_traces.jsonl --out-dir artifacts/datasets/sample
+kev sample-traces --out /tmp/sample_traces.jsonl
+kev extract --traces /tmp/sample_traces.jsonl --out-dir artifacts/datasets/sample
 ```
 
 **Try now with sample data** fetches `GET /ui/api/datasets/sample-traces` and uploads the

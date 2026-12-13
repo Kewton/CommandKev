@@ -169,8 +169,8 @@ uv sync --extra mlx --extra torch --extra server   # Apple Silicon 以外は --e
 - **HTTP / curl**：`health` / `metrics` / `score_spans` の最小例。
 
 ```bash
-uv run kev init claude-code --base-url http://127.0.0.1:8081
-uv run kev status
+kev init claude-code --base-url http://127.0.0.1:8081
+kev status
 ```
 
 **API エンドポイント一覧**には `/v1/kev/metrics` を含む 6 つのエンドポイントが表示され、各行をコピーできます。Swagger UI（`/docs`）と `openapi.json` へのリンクもあります。
@@ -196,8 +196,8 @@ uv run kev status
 **トレースをアップロード** タブには **サンプル JSONL をダウンロード** と **サンプルデータで今すぐ試す** があります。サンプルは Python / TypeScript / Rust（各 3 件）をカバーし、そのまま抽出に使えます。`AgentTraceRecord` の最小例は **AgentTraceRecord の最小例** に折りたたまれています。
 
 ```bash
-uv run kev sample-traces --out /tmp/sample_traces.jsonl
-uv run kev extract --traces /tmp/sample_traces.jsonl --out-dir artifacts/datasets/sample
+kev sample-traces --out /tmp/sample_traces.jsonl
+kev extract --traces /tmp/sample_traces.jsonl --out-dir artifacts/datasets/sample
 ```
 
 **サンプルデータで今すぐ試す** は `GET /ui/api/datasets/sample-traces` を取得し、その本文を通常のトレースアップロード先へ `sample-001`、`sample-002`、… として送ります（アップロード中は二重送信を無視します）。

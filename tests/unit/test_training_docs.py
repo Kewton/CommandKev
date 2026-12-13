@@ -243,6 +243,19 @@ def test_trained_weight_commands_use_a_generated_serve_config(path: Path) -> Non
         assert "serve_config.yaml" in line, f"{path.name}: {line}"
 
 
+@pytest.mark.parametrize("path", list(TRAINING.values()), ids=lambda item: item.name)
+def test_training_docs_show_sample_traces(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert "kev sample-traces --out" in text, path.name
+    assert "kev extract --traces" in text, path.name
+
+
+def test_commandinfer_guide_uses_a_generated_serve_config() -> None:
+    text = (DOCS_DIR / "commandinfer_integration.md").read_text(encoding="utf-8")
+    assert "${KEV_CONFIG:-/workspace/kev/serve_config.yaml}" in text
+    assert "training.ja.md" in text
+
+
 @pytest.mark.parametrize("path", [*TRAINING.values(), *COLAB.values()], ids=lambda item: item.name)
 def test_serve_config_distinction_is_documented(path: Path) -> None:
     text = path.read_text(encoding="utf-8")

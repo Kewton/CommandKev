@@ -77,6 +77,15 @@ kev extract --synthetic 24 --out-dir data --val-ratio 0.25 --group-key task_id
 
 数秒で終わり、ダウンロードも不要です。学習の `--data-dir` には、この `data` をそのまま渡します。
 
+### 見本データ（ダウンロード不要）
+
+`kev sample-traces` は、Python / TypeScript / Rust の `AgentTraceRecord` 見本（既定 9 件）を JSONL に書き出します。`kev extract --traces` にそのまま渡せます。
+
+```bash
+kev sample-traces --out traces.jsonl
+kev extract --traces traces.jsonl --out-dir data --val-ratio 0.25 --group-key task_id
+```
+
 ### 自分のトレース
 
 エージェントの実行記録（`AgentTraceRecord` 形式の JSONL）から学習データを作ります。`--data-dir` には `kev extract` の `--out-dir` を渡します。
