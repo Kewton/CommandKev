@@ -35,6 +35,17 @@ CommandKev は CUDA デバイスの Compute Capability（`major >= 8`）と `tor
 
 バックボーンは凍結したままなので、GPU メモリの大半はバックボーンが使います。アダプターとヘッドは数 MB です。保存される `.safetensors` は常に `float32` です。メモリが足りないときは、設定 YAML の `backbone.micro_batch_size` を下げてください。
 
+### GPU を選ぶ
+
+クイックスタートのノートブックは `metadata.accelerator` に GPU を指定しているので、Colab で開くと T4 が選ばれます。選ばれていないときは、**ランタイム → ランタイムのタイプを変更 → ハードウェア アクセラレータ: T4 GPU** を選び、もう一度実行してください。`colab-mcp` が開くスクラッチノートブックには、この指定は効きません。
+
+### CPU で動いてしまったときの見分け方
+
+- 環境のセルの `gpu_report()` が `No CUDA GPU detected` と表示します。
+- ノートブックは実モデルの処理（Part 1 の `preset`、Part 2 と Part 3 の実バックボーン）の前で例外で止まり、GPU への切り替え方と CPU で続ける方法を表示します。設定の `CONTINUE_ON_CPU`（既定オフ）をオンにしたときだけ CPU で最後まで進みます。CPU では 1 リクエストに数十秒かかります。
+- 結果の `fallback_used=True` は実モデルの結果ではありません。`fallback_reason` が `timeout` なら制限時間、`semaphore_timeout` なら前のリクエストの処理待ちです。案内には GPU の有無も表示します。
+- ノートブックが自分で起動するサーバーだけ `timeout_ms` を 120000 にします。手元に持ち帰る `serve_config.yaml` と `kev serve` の既定は 300 ms のままです。
+
 ## 3. Drive と環境変数
 
 Colab のランタイムはアイドル切断や上限時間で `/content` が消えます。**モデルキャッシュはローカル SSD、学習データ・Feature Cache・チェックポイント・ログは Google Drive** に分けるのがおすすめです。
@@ -300,7 +311,7 @@ Google 公式の [`colab-mcp`](https://github.com/googlecolab/colab-mcp) を MCP
 
 - **既定ブラウザを Google Chrome にしてください。** ヘッドレス完全無人実行はできず、ログイン済みの Chrome が接続元として必要です。macOS の既定ブラウザが Safari のままだと、Private Network Access (PNA) 制限でローカル WebSocket 接続がブロックされ、`open_colab_browser_connection` がタイムアウトします。
 - `drive.mount()` の OAuth 承認は、初回だけユーザーがブラウザで行います。
-- `colab-mcp` が開くノートブックは既定で CPU ランタイムです。学習前にメニューから T4 / L4 / A100 を選んでください。
+- `colab-mcp` が開くノートブックは既定で CPU ランタイムです。学習前にメニューから T4 / L4 / A100 を選んでください。クイックスタートの `metadata.accelerator` はここには効きません。
 - スクラッチノートブックの `/content` はセッション終了で消えます。重要なデータと重みは必ず Drive へ書き出してください。
 
 ## 10. トラブルシューティング
@@ -311,4 +322,5 @@ Google 公式の [`colab-mcp`](https://github.com/googlecolab/colab-mcp) を MCP
 - **`WeightCompatibilityError`**: 持ち帰った `model.safetensors` と `model.head_meta.json` の組が違うか、`schema_version` が手元の CommandKev と違います。版をそろえ、較正後の 2 ファイルを組で持ってきてください。
 - **`backbone_id` が違う**: GUI で取り込むときに、学習で使ったのと同じ学習テンプレートを割り当ててください。ローカルのバックボーンを使う場合は `backbone.model_path` を指定し、`backbone_id` は変えないでください。
 - **`bf16` の警告が出る**: T4 では正常です。`float16` / `float32` へ自動でフォールバックしています。
+- **GPU が使われず `fallback_used=True` になる**: 実行環境が CPU です。**ランタイム → ランタイムのタイプを変更 → T4 GPU** を選ぶとランタイムが新しくなるので、**最初のセルから実行し直してください**。`CONTINUE_ON_CPU` がオフなら、`fallback_used=True` になる前に実モデルの処理の前で例外で止まり、切り替え方を表示します。CPU のまま進める場合だけ `CONTINUE_ON_CPU` をオンにします（1 リクエストに数十秒かかります）。`fallback_reason` が `timeout` なら制限時間、`semaphore_timeout` なら前のリクエストの処理待ちです。原因は `kev logs` の末尾に出ます。
 - **ディスクが足りない**: `uv sync` は CUDA 版 PyTorch を別途ダウンロードします。このガイドの `pip install 'commandkev[train]==<version>'` は Colab の PyTorch を使うため、追加のダウンロードはありません。

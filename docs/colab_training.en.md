@@ -35,6 +35,17 @@ CommandKev picks the dtype from the CUDA device Compute Capability (`major >= 8`
 
 The backbone stays frozen, so most GPU memory goes to the backbone. The adapter and heads are a few MB. Saved `.safetensors` files are always `float32`. If memory is short, lower `backbone.micro_batch_size` in the YAML.
 
+### Choosing the GPU
+
+The quickstart notebook sets `metadata.accelerator`, so Colab opens it on a T4. If it was not selected, choose **Runtime → Change runtime type → Hardware accelerator: T4 GPU** and run it again. This setting does not apply to a scratch notebook opened by `colab-mcp`.
+
+### Spotting a CPU run
+
+- `gpu_report()` in the environment cell prints `No CUDA GPU detected`.
+- The notebook raises before the real-model steps (Part 1 `preset`, Part 2 and Part 3 with a real backbone) and prints how to switch to a GPU and how to continue on the CPU. Only `CONTINUE_ON_CPU` (default off) lets a CPU run finish; one request takes tens of seconds.
+- `fallback_used=True` is not a real-model result. `fallback_reason` is `timeout` when the deadline was hit and `semaphore_timeout` when an earlier request was still using the model; the guidance also says whether a GPU is present.
+- Only the server the notebook starts gets `timeout_ms=120000`. The `serve_config.yaml` you carry back and the `kev serve` default stay at 300 ms.
+
 ## 3. Drive and environment variables
 
 A Colab runtime loses `/content` on idle disconnect or the time limit. Keep **the model cache on the fast local SSD and the data, Feature Cache, checkpoints and logs on Google Drive**.
@@ -300,7 +311,7 @@ Register Google's [`colab-mcp`](https://github.com/googlecolab/colab-mcp) with a
 
 - **Set Google Chrome as the default browser.** Fully headless runs are not possible; a logged-in Chrome is the connection source. If macOS keeps Safari as the default browser, Private Network Access (PNA) restrictions block the local WebSocket and `open_colab_browser_connection` times out.
 - The user approves the `drive.mount()` OAuth prompt once in the browser.
-- Notebooks opened by `colab-mcp` start on a CPU runtime. Choose T4 / L4 / A100 from the menu before training.
+- Notebooks opened by `colab-mcp` start on a CPU runtime. Choose T4 / L4 / A100 from the menu before training. The quickstart's `metadata.accelerator` does not apply here.
 - `/content` in a scratch notebook disappears when the session ends. Always write important data and weights to Drive.
 
 ## 10. Troubleshooting
@@ -311,4 +322,5 @@ Register Google's [`colab-mcp`](https://github.com/googlecolab/colab-mcp) with a
 - **`WeightCompatibilityError`**: the downloaded `model.safetensors` and `model.head_meta.json` are not a pair, or the `schema_version` differs from your local CommandKev. Match the versions and carry the two post-calibration files as a pair.
 - **`backbone_id` mismatch**: when importing in the GUI, assign the same training template you used for training. For a local backbone, set `backbone.model_path` and keep `backbone_id` unchanged.
 - **`bf16` warnings**: normal on a T4; it falls back to `float16` / `float32`.
+- **No GPU and `fallback_used=True`**: the runtime is a CPU. Choose **Runtime → Change runtime type → T4 GPU**; the runtime restarts, so **run the notebook from the first cell again**. With `CONTINUE_ON_CPU` off the notebook stops with an exception before the real-model step (before `fallback_used=True`) and prints how to switch. Turn on `CONTINUE_ON_CPU` only to stay on the CPU (one request takes tens of seconds). `fallback_reason=timeout` means the deadline was hit; `semaphore_timeout` means an earlier request was still using the model. `kev logs` names the cause in its last lines.
 - **Out of disk**: `uv sync` downloads a separate CUDA PyTorch. `pip install 'commandkev[train]==<version>'` in this guide reuses Colab's PyTorch and downloads no extra torch.
