@@ -105,7 +105,7 @@ uv sync --extra mlx --extra torch --extra server   # Apple Silicon 以外は --e
 
 1. **トークン削減率**：`tokens_in` → `tokens_out` の削減率と削減トークン数
 2. **推論レイテンシ**：`kev_latency_p50_ms` / `kev_latency_p95_ms`
-3. **総リクエスト数 / Fail-Open**：`kev_requests` / `kev_fallbacks` と Fallback 率
+3. **総リクエスト / Fail-Open**：`kev_requests` / `kev_fallbacks` と Fallback 率
 4. **Guard v2 Soft Nudge**：`advisory_semantic_repeat` / `advisory_stagnation` の発火数
 
 ### クイックスタートとセッション
@@ -267,7 +267,7 @@ Qwen のテンプレートを選ぶと、初回にバックボーンのダウン
 
 ## 8. モデル（`#models`）
 
-公式プリセットと workspace モデルは **重複のない 1 つの一覧** にまとまっています。フィルタチップで「すべて / 公式プリセット / ローカル / 取込」を切り替えられます。
+公式プリセットと workspace モデルは **重複のない 1 つの一覧** にまとまっています。フィルタチップで **すべて**・**公式プリセット**・**ローカル / 取込** を切り替えられます。
 
 一覧の上には **推論バックエンド**（`auto` / `mlx` / `torch`）の選択、**heuristic に戻す**（読み込み済みモデルを解放）、**＋ Colab 等からモデルを取り込む** があります。
 
@@ -317,7 +317,7 @@ Qwen のテンプレートを選ぶと、初回にバックボーンのダウン
 
 ### Colab で学習したモデルを取り込む
 
-Google Colab などで学習した重みは、モデル画面右上の **＋ Colab 等からモデルを取り込む** から開くモーダルで登録します（Colab での学習手順は [Colab ガイド](../colab_training.md) を参照）。
+Google Colab などで学習した重みは、モデル画面の一覧の上にある **＋ Colab 等からモデルを取り込む** から開くモーダルで登録します（Colab での学習手順は [Colab ガイド](../colab_training.md) を参照）。
 
 1. `model.safetensors` と `model.head_meta.json`（必須）を選びます。`train_log.jsonl` / `eval.json` / `calibration.json` も選ぶと、学習曲線や評価結果がそのまま表示されます。
 2. `head_meta` の内容（バックボーン、次元、ヘッド）が表示され、バックボーンの一致する学習テンプレートが「✓ backbone 一致」として自動で選ばれます。

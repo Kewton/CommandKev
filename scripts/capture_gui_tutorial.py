@@ -125,7 +125,13 @@ class Capture:
         self.page.wait_for_timeout(600)
 
     def clear_toast(self) -> None:
-        """Drop transient toast messages (a hash-only goto does not reload the page)."""
+        """Drop transient toasts, but stop on error toasts so a failure is not hidden."""
+        errors = self.page.evaluate(
+            "() => [...document.querySelectorAll('#toast .toast-item.err')]"
+            ".map((el) => el.textContent.trim())"
+        )
+        if errors:
+            raise RuntimeError("error toast visible: " + " / ".join(errors))
         self.page.evaluate(
             "() => { const t = document.getElementById('toast'); if (t) t.replaceChildren(); }"
         )
