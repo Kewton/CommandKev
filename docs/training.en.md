@@ -225,7 +225,7 @@ serve_config_path.write_text(
 Do not use `serve_default.yaml` or `serve_qwen3_0.6b.yaml` with trained weights. They behave differently.
 
 - `serve_default.yaml`: for the heuristic / dummy path. Real-model weights fail to **load**, because the backbone dimensions do not match.
-- `serve_qwen3_0.6b.yaml`: loading succeeds, but `backbone.max_tokens` (128) and `adapter.rope_theta` (10000) differ from the training template (256 / 1000000), so **results change silently**.
+- `serve_qwen3_0.6b.yaml`: loading succeeds, but `backbone.max_tokens` (128) differs from the training template (256), so **results change silently**.
 
 ### Serve from the CLI
 

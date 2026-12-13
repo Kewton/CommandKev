@@ -262,7 +262,7 @@ def test_serve_config_distinction_is_documented(path: Path) -> None:
     assert "serve_default.yaml" in text
     assert "serve_qwen3_0.6b.yaml" in text
     assert "max_tokens" in text
-    assert "rope_theta" in text
+    assert re.search(r"max_tokens[^\n]*128[^\n]*256", text), path.name
     lowered = text.lower()
     assert "load" in lowered or "読み込み" in text
     assert "silently" in lowered or "黙って" in text

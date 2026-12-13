@@ -292,7 +292,7 @@ Mac selects MLX and an NVIDIA GPU / CPU selects PyTorch. The backbone is fetched
 
 To use a backbone stored locally, keep `backbone.backbone_id` identical to training and point `backbone.model_path` at the local directory (for example `backbone_id: "Qwen/Qwen3-0.6B-Base"`, `model_path: "/path/to/models/Qwen3-0.6B-Base"`). `~` is not expanded, so use an absolute path. A different `backbone_id` raises `WeightCompatibilityError`.
 
-Do not use `serve_default.yaml` or `serve_qwen3_0.6b.yaml` with trained weights. `serve_default.yaml` fails to load real-model weights, and `serve_qwen3_0.6b.yaml` loads but silently changes results because `backbone.max_tokens` (128) and `adapter.rope_theta` (10000) differ from training (256 / 1000000).
+Do not use `serve_default.yaml` or `serve_qwen3_0.6b.yaml` with trained weights. `serve_default.yaml` fails to load real-model weights, and `serve_qwen3_0.6b.yaml` loads but silently changes results because `backbone.max_tokens` (128) differs from training (256).
 
 ## 9. Semi-automate with colab-mcp
 

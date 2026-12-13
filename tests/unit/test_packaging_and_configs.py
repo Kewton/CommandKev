@@ -56,8 +56,15 @@ def test_serve_qwen3_uses_auto_backend_and_current_adapter_keys() -> None:
         assert not (set(adapter) & LEGACY_ADAPTER_KEYS)
         assert set(adapter) <= set(AdapterConfig.model_fields)
         assert adapter["rope_scaling"] == "none"
-        # The numerical value is intentionally unchanged (see Issue #30 scope).
-        assert adapter["rope_theta"] == 10000.0
+        # Must match the official model's head_meta.json (see Issue #86).
+        assert adapter["rope_theta"] == 1000000.0
+
+
+def test_serve_qwen3_adapter_matches_the_training_preset() -> None:
+    for directory in (CONFIGS_DIR, BUNDLED_DIR):
+        serve = load_serve_config(directory / "serve_qwen3_0.6b.yaml")
+        preset = load_train_config(directory / "preset_qwen3_0.6b.yaml")
+        assert serve.adapter == preset.adapter
 
 
 def test_version_matches_package_version() -> None:

@@ -225,7 +225,7 @@ serve_config_path.write_text(
 学習した重みには、`serve_default.yaml` と `serve_qwen3_0.6b.yaml` を使わないでください。挙動が違います。
 
 - `serve_default.yaml`: ヒューリスティック / ダミー用です。実モデルの重みは、バックボーンの次元が合わず**読み込みエラー**になります。
-- `serve_qwen3_0.6b.yaml`: 読み込みは通りますが、`backbone.max_tokens`（128）と `adapter.rope_theta`（10000）が学習テンプレート（256 / 1000000）と違うため、**結果が黙って変わります**。
+- `serve_qwen3_0.6b.yaml`: 読み込みは通りますが、`backbone.max_tokens`（128）が学習テンプレート（256）と違うため、**結果が黙って変わります**。
 
 ### CLI で配信する
 

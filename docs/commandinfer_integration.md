@@ -83,7 +83,7 @@ adapter:
   max_position_embeddings: 256
 ```
 
-> 公式プリセット `qwen3-0.6b`（`Qwen/Qwen3-0.6B-Base`）の設定例は `configs/serve_qwen3_0.6b.yaml` にあります。学習済み重みを自前で用意する場合は `weights_path` を、公式プリセットを使う場合は `kev pull qwen3-0.6b` で SHA-256 検証済みの重みを取得してから `weights_path` にそのパスを指定します。
+> 公式プリセット `qwen3-0.6b`（`Qwen/Qwen3-0.6B-Base`）の設定例は `configs/serve_qwen3_0.6b.yaml` にあります。公式プリセットを使う場合は `kev pull qwen3-0.6b` で SHA-256 検証済みの重みを取得してから `weights_path` にそのパスを指定します。自分で学習した重みを使う場合は、`serve_qwen3_0.6b.yaml` ではなく、学習に使った YAML から作った `serve_config.yaml` を使ってください（作り方は [学習ガイド](training.ja.md) の「serve_config.yaml を作る」を参照）。
 
 ---
 
