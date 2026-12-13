@@ -33,6 +33,6 @@ adapter:
   max_position_embeddings: 256
   feature_dropout: 0.25
   l2_normalize_input: false
-  rope_theta: 10000.0
+  rope_theta: 1000000.0
   rope_scaling: none
   rope_scale_factor: 1.0

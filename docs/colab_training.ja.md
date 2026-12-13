@@ -292,7 +292,7 @@ Mac では MLX、NVIDIA GPU / CPU では PyTorch が選ばれます。バック�
 
 手元に保存済みのバックボーンを使う場合は、設定 YAML で `backbone.backbone_id` を学習時と完全に一致させたまま、`backbone.model_path` にローカルディレクトリを指定してください（例: `backbone_id: "Qwen/Qwen3-0.6B-Base"`、`model_path: "/path/to/models/Qwen3-0.6B-Base"`）。`~` は展開されないため、絶対パスを書きます。`backbone_id` が違うと `WeightCompatibilityError` になります。
 
-学習した重みには、`serve_default.yaml` と `serve_qwen3_0.6b.yaml` を使わないでください。`serve_default.yaml` は実モデルの重みで読み込みエラーになり、`serve_qwen3_0.6b.yaml` は `backbone.max_tokens`（128）と `adapter.rope_theta`（10000）が学習時（256 / 1000000）と違うため、結果が黙って変わります。
+学習した重みには、`serve_default.yaml` と `serve_qwen3_0.6b.yaml` を使わないでください。`serve_default.yaml` は実モデルの重みで読み込みエラーになり、`serve_qwen3_0.6b.yaml` は `backbone.max_tokens`（128）が学習時（256）と違うため、結果が黙って変わります。
 
 ## 9. colab-mcp で半自動化する
 
