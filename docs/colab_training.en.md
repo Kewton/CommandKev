@@ -7,7 +7,7 @@
 This guide trains the CommandKev adapter and heads on a Google Colab NVIDIA GPU runtime (free **T4**, **L4**, **A100**) and brings the calibrated weights back to your machine. You carry back only a few MB of adapter and heads; the backbone is fetched automatically from Hugging Face by the local Kev. Weights trained with PyTorch load in Mac (MLX) without conversion.
 
 > [!NOTE]
-> The Colab-specific Python code on this page (environment variables, config extraction, `serve_config.yaml` creation and zip packaging) was run with the Drive paths replaced by a temporary directory and without network access. A real Colab runtime, GPU training and the notebook itself are not verified. Run the notebook once on your runtime to confirm it end to end before relying on it. Time and memory numbers without a measured source are labelled as guides.
+> The Colab-specific Python code on this page (environment variables, config extraction, `serve_config.yaml` creation and zip packaging) was run with the Drive paths replaced by a temporary directory and without network access. The quickstart notebook was run on a Colab T4 with the sample data and `preset_qwen3_0.6b.yaml`: inference, training, and inference with the trained weights. Running the steps on this page one by one on Colab, L4 / A100 and the other templates are not verified. Time and memory numbers without a measured source are labelled as guides.
 
 ## What this guide covers
 

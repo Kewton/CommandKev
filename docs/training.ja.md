@@ -7,7 +7,7 @@ CommandKev のアダプターとヘッド（`SpanScorerHead` / `GuardHead`）を
 このページでは、Mac（Apple Silicon、MLX）と NVIDIA GPU（Linux / Windows、PyTorch CUDA）を扱います。Google Colab は [Colab 学習ガイド](colab_training.ja.md) を参照してください。
 
 > [!NOTE]
-> このページのコマンドは、Mac（Apple Silicon、MLX だけを入れた一時環境）と CPU（PyTorch だけを入れた一時環境）で、合成データ + `train_default.yaml` の最小手順と `kev up` → `/v1/kev/health` を実行して確認しています。公式プリセットとの比較は、`Qwen/Qwen3-0.6B-Base` を合成データで 1 epoch 学習した重みと公式プリセットで 1 回実行して確認しています。NVIDIA GPU、Windows、公開 SWE コーパス、自分のトレース、GUI のクリック操作、Colab 実機は未確認です。時間とメモリの数値は、実測の出典がないものは「目安」としています。
+> このページのコマンドは、Mac（Apple Silicon、MLX だけを入れた一時環境）と CPU（PyTorch だけを入れた一時環境）で、合成データ + `train_default.yaml` の最小手順と `kev up` → `/v1/kev/health` を実行して確認しています。公式プリセットとの比較は、`Qwen/Qwen3-0.6B-Base` を合成データで 1 epoch 学習した重みと公式プリセットで 1 回実行して確認しています。Colab の T4 では、[クイックスタートのノートブック](colab_training.ja.md)だけを実行して確認しています。それ以外の NVIDIA GPU、Windows、公開 SWE コーパス、自分のトレース、GUI のクリック操作は未確認です。時間とメモリの数値は、実測の出典がないものは「目安」としています。
 
 ## 環境と操作の組み合わせ
 
