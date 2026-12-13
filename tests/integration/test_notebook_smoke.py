@@ -100,6 +100,16 @@ def _no_gpu(namespace: dict[str, Any]) -> None:
     namespace["gpu_available"] = lambda: False
 
 
+def test_notebook_timeout_constants_are_the_reviewed_values(
+    notebook: dict[str, Any], notebook_ns: dict[str, Any]
+) -> None:
+    _prepare(notebook, notebook_ns)
+    assert notebook_ns["CPU_WAIT_TIMEOUT"] == "600"
+    assert notebook_ns["SERVER_TIMEOUT_MS"] == 120000
+    assert notebook_ns["CLIENT_TIMEOUT_S"] == 150
+    assert notebook_ns["PREPARE_ATTEMPTS"] == 3
+
+
 class _SlowBackend:
     """A `torch` backend that takes longer than the default Fail-Open timeout."""
 
@@ -801,7 +811,7 @@ def test_part3_stops_the_part1_server_before_switching_models(
         "--mode",
         "active",
         "--wait-timeout",
-        notebook_ns["GPU_WAIT_TIMEOUT"],
+        "300",
     )
     assert notebook_ns["SERVER_STATE"]["kind"] == "weights"
     assert notebook_ns["SERVER_STATE"]["target"] == f"weights:{weights}|{config}"
