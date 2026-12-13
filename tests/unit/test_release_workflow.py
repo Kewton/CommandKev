@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+GUI_STATIC = REPO_ROOT / "src" / "commandkev" / "gui" / "static"
 
 WHEEL_BUNDLE_TOKENS = [
     "zipfile",
@@ -22,6 +24,9 @@ WHEEL_BUNDLE_TOKENS = [
     "commandkev/resources/configs/",
     "commandkev/gui/static/i18n.js",
     "commandkev/gui/static/scenarios.js",
+    "commandkev/gui/static/ui.js",
+    "commandkev/gui/static/views_ops.js",
+    "commandkev/gui/static/views_lab.js",
     "commandkev/resources/hooks/kev_hook.py",
     "/workspace/",
     ".safetensors",
@@ -35,6 +40,9 @@ BUNDLED_FILES = [
     "commandkev/gui/static/style.css",
     "commandkev/gui/static/i18n.js",
     "commandkev/gui/static/scenarios.js",
+    "commandkev/gui/static/ui.js",
+    "commandkev/gui/static/views_ops.js",
+    "commandkev/gui/static/views_lab.js",
     "commandkev/resources/configs/heuristic.yaml",
     "commandkev/resources/hooks/kev_hook.py",
 ]
@@ -219,10 +227,35 @@ def test_wheel_verification_requires_hooks_and_i18n_files() -> None:
     for name in (
         "commandkev/gui/static/i18n.js",
         "commandkev/gui/static/scenarios.js",
+        "commandkev/gui/static/ui.js",
+        "commandkev/gui/static/views_ops.js",
+        "commandkev/gui/static/views_lab.js",
         "commandkev/resources/hooks/kev_hook.py",
     ):
         assert f'"{name}"' in script
     assert "wheel is missing required bundled files" in script
+
+
+def _required_entries(workflow: str, job: str) -> list[str]:
+    script = _wheel_verify_script(workflow, job)
+    match = re.search(r"^required = (\[.*?^\])", script, re.DOTALL | re.MULTILINE)
+    assert match is not None, workflow
+    entries = ast.literal_eval(match.group(1))
+    assert isinstance(entries, list), workflow
+    return entries
+
+
+@pytest.mark.parametrize(("workflow", "job"), WHEEL_VERIFY_STEPS)
+def test_wheel_verification_requires_every_bundled_gui_asset(workflow: str, job: str) -> None:
+    required = _required_entries(workflow, job)
+    bundled = {
+        f"commandkev/gui/static/{path.name}"
+        for path in GUI_STATIC.iterdir()
+        if path.suffix in {".js", ".css", ".html"}
+    }
+    assert bundled, "expected GUI static assets"
+    missing = sorted(bundled - set(required))
+    assert not missing, f"{workflow} wheel verification does not require {missing}"
 
 
 @pytest.mark.parametrize(("workflow", "job"), WHEEL_VERIFY_STEPS)
@@ -243,6 +276,9 @@ def test_wheel_verification_accepts_a_wheel_with_every_required_file(
     [
         "commandkev/gui/static/i18n.js",
         "commandkev/gui/static/scenarios.js",
+        "commandkev/gui/static/ui.js",
+        "commandkev/gui/static/views_ops.js",
+        "commandkev/gui/static/views_lab.js",
         "commandkev/resources/hooks/kev_hook.py",
     ],
 )
