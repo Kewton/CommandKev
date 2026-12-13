@@ -2,6 +2,24 @@
 
 All notable changes to CommandKev are documented in this file.
 
+## [0.3.1] - 2026-12-13
+
+Fixes after v0.3.0: a reliable Colab quickstart, a corrected serving config and up-to-date tutorials (milestone v0.3.1).
+
+### Added
+- The Colab quickstart prints how long each inference took and whether it fits the default 300 ms (#91).
+
+### Changed
+- `serve_qwen3_0.6b.yaml` uses `rope_theta: 1000000.0`, the value the official `qwen3-0.6b` preset was trained with. **Scores can change slightly if you serve the official weights with this file**; they now match `--preset qwen3-0.6b` (#86).
+- The Colab quickstart asks for a T4 GPU and stops before the real model when there is none. Turn on `CONTINUE_ON_CPU` to run on the CPU anyway (#91).
+- The GUI tutorial screenshots show the current screens. The three GIF clips of the old screens were removed (#85).
+
+### Fixed
+- The Colab quickstart no longer falls back to the heuristic backend because of the default 300 ms timeout: the servers it starts with a real model or trained weights allow 120 seconds. The product default and the packaged `serve_config.yaml` are unchanged (#91).
+- The documentation agrees with the GUI and the CLI on command names, button names and positions, and which serving config to use with your own weights (#83, #86, #94).
+- CI and the release workflow check that the wheel contains every GUI script (#84).
+- The unit tests pass while a CommandKev server is running on port 8081 (#87).
+
 ## [0.3.0] - 2026-12-13
 
 From first install to training your own weights: a new GUI, sample data and one-click Colab (milestone v0.3.0).

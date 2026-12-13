@@ -7,7 +7,7 @@ This guide trains the CommandKev adapter and heads (`SpanScorerHead` / `GuardHea
 This page covers Mac (Apple Silicon, MLX) and NVIDIA GPU (Linux / Windows, PyTorch CUDA). For Google Colab, see the [Colab training guide](colab_training.en.md).
 
 > [!NOTE]
-> The commands on this page were run on Mac (a temporary environment with only Apple Silicon MLX) and CPU (a temporary environment with only PyTorch): the synthetic-data + `train_default.yaml` minimal procedure and `kev up` → `/v1/kev/health`. The official-preset comparison was run once, using weights trained on synthetic data with `Qwen/Qwen3-0.6B-Base` for one epoch. NVIDIA GPU, Windows, the public SWE corpus, your own traces, GUI clicks and a real Colab runtime are not verified. Time and memory numbers without a measured source are labelled as guides.
+> The commands on this page were run on Mac (a temporary environment with only Apple Silicon MLX) and CPU (a temporary environment with only PyTorch): the synthetic-data + `train_default.yaml` minimal procedure and `kev up` → `/v1/kev/health`. The official-preset comparison was run once, using weights trained on synthetic data with `Qwen/Qwen3-0.6B-Base` for one epoch. On a Colab T4, only the [quickstart notebook](colab_training.en.md) was run. Other NVIDIA GPUs, Windows, the public SWE corpus, your own traces and GUI clicks are not verified. Time and memory numbers without a measured source are labelled as guides.
 
 ## Environment and operation combinations
 
