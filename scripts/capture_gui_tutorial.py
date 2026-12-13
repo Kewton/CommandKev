@@ -124,6 +124,12 @@ class Capture:
         self.page.wait_for_load_state("networkidle")
         self.page.wait_for_timeout(600)
 
+    def clear_toast(self) -> None:
+        """Drop transient toast messages (a hash-only goto does not reload the page)."""
+        self.page.evaluate(
+            "() => { const t = document.getElementById('toast'); if (t) t.replaceChildren(); }"
+        )
+
     def panel(self, heading: str) -> Locator:
         return self.page.locator(
             "section.panel", has=self.page.locator("h2", has_text=heading)
@@ -319,6 +325,7 @@ class Capture:
 
         # 10. Integrate: endpoint list
         self.goto("integrate")
+        self.clear_toast()
         self.shot(
             "16-api-endpoints",
             self.panel(self.t("API エンドポイント一覧", "API endpoints")),

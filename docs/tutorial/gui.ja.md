@@ -5,7 +5,6 @@
 ブラウザ GUI（`kev gui`）で、稼働状況の確認から圧縮の体感、エージェントへの接続、カスタムモデルの学習・評価までを一通り体験するチュートリアルです。新しくインストールした環境と空のワークスペースから始めて、この手順どおりに再現できます。
 
 - 画面のスクリーンショットは日本語 UI で撮影しています（英語版のチュートリアルは英語 UI）。
-- 操作クリップ（GIF）は日英共通で、英語 UI で撮影したものです。
 - 所要時間：プリセットのダウンロードを除いて約 15 分（学習にはダミーのバックボーンを使うので、数秒で終わります）。
 
 ---
@@ -154,9 +153,7 @@ uv sync --extra mlx --extra torch --extra server   # Apple Silicon 以外は --e
 
 **Shadow Mode**：`kev gui --mode shadow` で起動すると、圧縮もブロックも Soft Nudge も行わず、「本来ならどうしていたか」だけをサーバーのログに記録します。結果のバッジは `mode: shadow` になり、Nudge は返りません。本番に導入するときは shadow から始めてください。
 
-操作の流れ（GIF）：
-
-![試すタブの操作](../assets/gui-3-inference.gif)
+操作の流れは、上のスクリーンショット（Before / After 比較と Guard）で確認できます。
 
 ---
 
@@ -226,9 +223,7 @@ kev extract --traces /tmp/sample_traces.jsonl --out-dir artifacts/datasets/sampl
 > [!NOTE]
 > CLI（`kev extract` や `kev corpus build`）で `workspace/datasets/<名前>/` に作ったデータセットも、自動で一覧に表示されます。ローカルのリポジトリでテストを実際に動かす `git replay`（`kev corpus build --replay-repo ...`）は、安全のため CLI 専用です。
 
-操作の流れ（GIF）：
-
-![データタブの操作](../assets/gui-1-data.gif)
+操作の流れは、上のスクリーンショット（作成フォーム・詳細・コーパス）で確認できます。
 
 ---
 
@@ -266,9 +261,7 @@ Qwen のテンプレートを選ぶと、初回にバックボーンのダウン
 
 ![ジョブの詳細](assets/ja/08-jobs-detail.png)
 
-操作の流れ（GIF）：
-
-![学習タブの操作](../assets/gui-2-train.gif)
+操作の流れは、上のスクリーンショット（学習フォーム・進捗・ジョブ）で確認できます。
 
 ---
 

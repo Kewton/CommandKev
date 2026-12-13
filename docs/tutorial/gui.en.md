@@ -5,7 +5,6 @@ English | [日本語](gui.ja.md)
 This tutorial walks through the browser GUI (`kev gui`) end to end: checking the serving status, trying compression, connecting an agent, and training / evaluating custom models. Starting from a fresh install and an empty workspace, you can reproduce every step as written.
 
 - Screenshots were taken with the English UI (the Japanese tutorial uses the Japanese UI).
-- The short clips (GIFs) are shared by both tutorials and were recorded with the English UI.
 - Time: about 15 minutes, not counting the preset download (training uses a dummy backbone and finishes in seconds).
 
 ---
@@ -154,9 +153,7 @@ A yellow alert at the top states that this is Experimental and recommends valida
 
 **Shadow Mode**: with `kev gui --mode shadow`, nothing is compressed, blocked or nudged; the server only logs what it would have done. Results carry a `mode: shadow` badge and no nudge is returned. Start production rollouts in shadow.
 
-Clip:
-
-![Playground tab](../assets/gui-3-inference.gif)
+The flow is shown in the screenshots above (the Before / After comparison and Guard).
 
 ---
 
@@ -231,9 +228,7 @@ There are two dataset layouts:
 > [!NOTE]
 > Datasets created by the CLI (`kev extract`, `kev corpus build`) under `workspace/datasets/<name>/` also show up automatically. `git replay` (`kev corpus build --replay-repo ...`), which actually runs tests in a local repository, is CLI-only for safety.
 
-Clip:
-
-![Data tab](../assets/gui-1-data.gif)
+The flow is shown in the screenshots above (create form, details and corpus).
 
 ---
 
@@ -271,9 +266,7 @@ Press **Start training**. "Progress" shows the loss curve and the evaluation res
 
 ![Job details](assets/en/08-jobs-detail.png)
 
-Clip:
-
-![Train tab](../assets/gui-2-train.gif)
+The flow is shown in the screenshots above (training form, progress and jobs).
 
 ---
 
